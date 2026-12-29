@@ -19,8 +19,9 @@ from .discovery import Discovery
 from .models import LiveMount, MountConfig, MountType
 from .ops import default_roaming
 from .parsing import slugify, valid_host
+from .settings import ALL_TYPES, Settings
 
-TYPES = ["nfs", "smb", "sshfs"]
+TYPE_LABELS = {"nfs": "NFS", "smb": "SMB / CIFS", "sshfs": "SSHFS"}
 
 
 def _css(widget, *classes):
@@ -34,12 +35,13 @@ def _css(widget, *classes):
 
 class MountDialog(Gtk.Dialog):
     def __init__(self, parent, mount: Optional[MountConfig] = None, prefill=None,
-                 password: str = ""):
+                 password: str = "", types=ALL_TYPES):
         # A GTK header bar replaces the window manager's title bar; Plasma's own fits better.
         super().__init__(transient_for=parent, modal=True, use_header_bar=not is_kde())
         self.set_title("Edit Mount" if mount else "Add Mount")
         self.set_default_size(500, -1)
         self.edit = mount
+        self._types = types
         self._build(mount or prefill)
         if password and not mount:
             self.pass_e.set_text(password)  # carried over from discovery; saved to keyring
@@ -66,10 +68,12 @@ class MountDialog(Gtk.Dialog):
 
         self._lbl(c, "TYPE")
         self.type_combo = Gtk.ComboBoxText()
-        for t in ["NFS", "SMB / CIFS", "SSHFS"]:
-            self.type_combo.append_text(t)
-        mtype = getattr(m, "mount_type", "nfs") if m else "nfs"
-        self.type_combo.set_active(TYPES.index(mtype) if mtype in TYPES else 0)
+        current = getattr(m, "mount_type", None)
+        for t in ALL_TYPES:
+            if t in self._types or t == current:  # editing keeps a turned-off type
+                self.type_combo.append(t, TYPE_LABELS[t])
+        if not (current and self.type_combo.set_active_id(current)):
+            self.type_combo.set_active(0)
         self.type_combo.connect("changed", self._type_changed)
         c.pack_start(self.type_combo, False, False, 4)
 
@@ -223,8 +227,7 @@ class MountDialog(Gtk.Dialog):
         return e
 
     def _mtype(self) -> str:
-        idx = self.type_combo.get_active()
-        return TYPES[idx] if 0 <= idx < len(TYPES) else "nfs"
+        return self.type_combo.get_active_id() or "nfs"
 
     def _type_changed(self, _combo):
         t = self._mtype()
@@ -537,7 +540,11 @@ class DiscoveryPanel(Gtk.Box):
     a new mount would go and flags shares that are already configured.
     """
 
-    MODE_BROADCAST, MODE_SMB, MODE_NFS = range(3)
+    MODE_BROADCAST, MODE_SMB, MODE_NFS = "broadcast", "smb", "nfs"
+    # (mode, label, mount type it belongs to). SSHFS has nothing to discover.
+    MODES = ((MODE_BROADCAST, "SMB broadcast", "smb"),
+             (MODE_SMB, "SMB shares on host", "smb"),
+             (MODE_NFS, "NFS exports on host", "nfs"))
 
     def __init__(self, disc: Discovery, on_add: Callable, propose: Callable):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -556,9 +563,9 @@ class DiscoveryPanel(Gtk.Box):
         self.pack_start(tb, False, False, 0)
 
         self.mode_combo = Gtk.ComboBoxText()
-        for t in ["SMB broadcast", "SMB shares on host", "NFS exports on host"]:
-            self.mode_combo.append_text(t)
-        self.mode_combo.set_active(self.MODE_BROADCAST)
+        for mode, label, _type in self.MODES:
+            self.mode_combo.append(mode, label)
+        self.mode_combo.set_active_id(self.MODE_BROADCAST)
         self.mode_combo.connect("changed", self._mode_changed)
         tb.pack_start(self.mode_combo, False, False, 0)
 
@@ -608,15 +615,30 @@ class DiscoveryPanel(Gtk.Box):
         self.lb.set_selection_mode(Gtk.SelectionMode.NONE)
         scroll.add(self.lb)
 
-        hint = "Use the scanner above to find NFS and SMB shares on your network."
+        self._intro()
+        self.show_all()
+
+    def _intro(self):
+        hint = "Use the scanner above to find shares on your network."
         if is_kde():
             hint += (" You can also browse to a share under Network in Dolphin, "
                      "right-click it and choose Add to MountBridge.")
         self._add_hint(hint)
-        self.show_all()
+
+    def set_types(self, enabled):
+        """Offer only the scans for enabled mount types."""
+        keep = self.mode_combo.get_active_id()
+        self.mode_combo.remove_all()
+        for mode, label, mtype in self.MODES:
+            if mtype in enabled:
+                self.mode_combo.append(mode, label)
+        if not self.mode_combo.set_active_id(keep):
+            self.mode_combo.set_active(0)
+            self._clear()  # results of a scan type that's now off
+            self._intro()
 
     def _mode_changed(self, combo):
-        mode = combo.get_active()
+        mode = combo.get_active_id()
         self.host_e.set_visible(mode in (self.MODE_SMB, self.MODE_NFS))
         self.creds_row.set_visible(mode == self.MODE_SMB)
         self.scan_btn.set_label("Scan Network" if mode == self.MODE_BROADCAST else "List")
@@ -642,7 +664,9 @@ class DiscoveryPanel(Gtk.Box):
 
     def _scan(self, _):
         self._clear()
-        mode = self.mode_combo.get_active()
+        mode = self.mode_combo.get_active_id()
+        if not mode:
+            return
         host = self.host_e.get_text().strip()
         if mode in (self.MODE_SMB, self.MODE_NFS) and not valid_host(host):
             self._add_hint("Enter a valid hostname or IP address first.")
@@ -664,7 +688,7 @@ class DiscoveryPanel(Gtk.Box):
     def _browse_host(self, host):
         """From a broadcast hit, switch to share listing for that host."""
         self.host_e.set_text(host)
-        self.mode_combo.set_active(self.MODE_SMB)
+        self.mode_combo.set_active_id(self.MODE_SMB)
         self._clear()
         self._add_hint(f"Enter credentials for {host} (or leave blank for anonymous), "
                        "then press List.")
@@ -743,6 +767,67 @@ class DiscoveryPanel(Gtk.Box):
             btn.connect("clicked", lambda _, h=host, p=path, t=mtype:
                         self.on_add(h, p, t, dict(self._creds) if t == "smb" else {}))
         box.pack_start(btn, False, False, 0)
+
+
+# ── Settings ─────────────────────────────────────────────────────────────────
+
+class SettingsPanel(Gtk.Box):
+    """One switch per mount type. on_change(type, on) saves and applies it."""
+
+    HELP = {
+        "nfs":   "NFS exports from a NAS or Linux server.",
+        "smb":   "Windows and NAS shares. Discovery uses Avahi and smbclient.",
+        "sshfs": "Folders on any machine you can reach over SSH.",
+    }
+
+    def __init__(self, settings: Settings, on_change: Callable):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.settings = settings
+        self._on_change = on_change
+        self._switches = {}
+        for side in ("start", "end"):
+            getattr(self, f"set_margin_{side}")(18)
+        self.pack_start(_css(Gtk.Label(label="MOUNT TYPES", xalign=0), "mb-field-label"),
+                        False, False, 0)
+        intro = Gtk.Label(label="Types you turn off are hidden: no discovery, no auto-mount, "
+                                "and not offered when adding a mount. Saved mounts are kept and "
+                                "come back when you turn the type on. Anything mounted now stays "
+                                "mounted and listed until you unmount it.", xalign=0, wrap=True)
+        intro.set_opacity(0.7)
+        self.pack_start(intro, False, False, 6)
+        for t in ALL_TYPES:
+            row = Gtk.Box(spacing=12)
+            row.set_margin_top(12)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            text.set_hexpand(True)
+            text.pack_start(_css(Gtk.Label(label=TYPE_LABELS[t], xalign=0), "mb-disc-host"),
+                            False, False, 0)
+            sub = Gtk.Label(label=self.HELP[t], xalign=0, wrap=True)
+            sub.set_opacity(0.55)
+            text.pack_start(sub, False, False, 0)
+            row.pack_start(text, True, True, 0)
+            sw = Gtk.Switch()
+            sw.set_valign(Gtk.Align.CENTER)
+            sw.get_accessible().set_name(TYPE_LABELS[t])
+            handler = sw.connect("notify::active", self._toggled, t)
+            row.pack_start(sw, False, False, 0)
+            self._switches[t] = (sw, handler)
+            self.pack_start(row, False, False, 0)
+        self.sync()
+        self.show_all()
+
+    def _toggled(self, sw, _param, mtype):
+        self._on_change(mtype, sw.get_active())
+
+    def sync(self):
+        """Show the saved state. The last type that's on can't be turned off."""
+        for t, (sw, handler) in self._switches.items():
+            on = t in self.settings.enabled
+            with sw.handler_block(handler):
+                sw.set_active(on)
+            last = on and len(self.settings.enabled) == 1
+            sw.set_sensitive(not last)
+            sw.set_tooltip_text("At least one mount type must stay on" if last else None)
 
 
 def default_local_path(name: str, taken: set) -> str:

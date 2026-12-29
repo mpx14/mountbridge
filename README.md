@@ -19,6 +19,7 @@
 | **Credentials** | Stored in the system keyring (gnome-keyring / KWallet via SecretService — never written to disk in plaintext) |
 | **Live mount detection** | Watches the kernel mount table (`/proc/self/mountinfo`) and updates instantly — unmanaged NFS/SMB/SSHFS mounts appear automatically with an **Import** button. Never stats a mountpoint, so a hung server can't freeze the UI |
 | **Network discovery** | SMB broadcast via Avahi mDNS · SMB share listing via `smbclient` · NFS export listing via `showmount` |
+| **Mount types on/off** | **Settings** turns NFS, SMB and SSHFS on or off. A type that is off is hidden, never scanned for and never auto-mounted; its saved mounts are kept |
 | **Auto-mount** | Per-mount toggle; runs when MountBridge starts, waiting for the network if needed |
 | **Dead-mount recovery** | After a network change, resume from suspend, or every 60 s, mounted shares are probed from a separate process (a hung server can't freeze MountBridge). A share whose server has gone shows a red dot with **Reconnect** and **Detach**; *Roaming* and auto-mount shares are detached and remounted automatically once the server is reachable again |
 | **Roaming mode** | Per-mount toggle for laptops (on by default for new mounts when MountBridge runs on one): NFS uses `softerr,timeo=50,retrans=2` so programs get an error instead of hanging, SMB checks the server every 10 s |
@@ -64,14 +65,13 @@ MountBridge detects Plasma and leaves to it what it already does:
 | Showing mounts in the file manager | Dolphin lists mounted shares by itself, under **Remote** (older versions put SSHFS under **Devices**), so the sidebar toggle is hidden |
 | Unmounting from the file manager | Dolphin's own unmount/eject on that entry; NFS and SMB shares are passed to the MountBridge helper (this works for a plain `umount` on any desktop) |
 | Finding shares | Browse **Network** in Dolphin, right-click a share and choose **Add to MountBridge…** The built-in Discover page still works |
-| Passwords | KWallet, through its Secret Service interface or its own API |
+| Passwords | KWallet should be picked up through the `keyring` library, but this is **not verified yet** |
 | Window title bars | KWin, including for the Add/Edit dialog |
 
 The menu entry runs `mountbridge --add ADDRESS`, which also works from a terminal or
 script with `smb://`, `sftp://` and `nfs://` addresses.
 
-Moving from Xfce to Plasma: passwords saved in gnome-keyring aren't copied to
-KWallet. Edit each mount and enter its password once.
+Passwords saved in gnome-keyring aren't copied to KWallet.
 
 ---
 
@@ -264,6 +264,7 @@ mountbridge/
 │   ├── cli.py             # Entry point: --version/--help without GTK
 │   ├── constants.py       # APP_ID, paths, GTK CSS
 │   ├── models.py          # MountConfig, LiveMount, enums
+│   ├── settings.py        # Mount types on/off (settings.json)
 │   ├── store.py           # ConfigStore (JSON) + CredentialStore (keyring)
 │   ├── ops.py             # MountOps + LiveMountScanner
 │   ├── parsing.py         # Pure parsers/validators (mountinfo, discovery output)

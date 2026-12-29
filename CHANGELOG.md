@@ -14,6 +14,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   dialog uses KWin's title bar.
 - `mountbridge --add ADDRESS` opens the Add Mount dialog filled in from an address,
   in the running instance if there is one.
+- **Settings: turn NFS, SMB and SSHFS on or off.** A type that is off is hidden from
+  the sidebar, the Add dialog and Discover, and isn't scanned for or auto-mounted.
+  Its saved mounts are kept, and shares that are mounted stay listed until unmounted.
 - **Unmount NFS/SMB shares from the file manager** or with a plain `umount`, on any
   desktop. Mounts are registered with `uhelper=mountbridge`, which leads back to
   the root helper and its checks. Shares mounted before upgrading need remounting.
