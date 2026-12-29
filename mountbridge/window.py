@@ -31,7 +31,7 @@ from .desktop import is_kde
 from .discovery import Discovery
 from .models import LiveMount, MountConfig, MountType
 from .ops import LiveMountScanner, MountOps, is_dead_error, mounted_paths
-from .parsing import parse_share_uri, read_mounts, valid_host
+from .parsing import parse_share_uri, read_mounts, same_share, valid_host
 from .store import ConfigStore, CredentialError, CredentialStore
 from .widgets import (
     DiscoveryPanel,
@@ -828,10 +828,9 @@ class MainWindow(Gtk.ApplicationWindow):
         return leaf or host
 
     def _find_configured(self, host: str, path: Optional[str], mtype: str):
-        want = (path or "").strip("/")
         for m in self.cfg.mounts:
             if (m.mount_type == mtype and m.host.lower() == host.lower()
-                    and m.remote_path.strip("/") == want):
+                    and same_share(mtype, m.remote_path, path)):
                 return m
         return None
 

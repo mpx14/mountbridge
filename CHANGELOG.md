@@ -28,6 +28,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `--hidden` left MountBridge running with no window and no tray icon.
 - **Mount** and **Import** button labels were unreadable (white on white) with the
   Breeze and Adwaita themes.
+- An SMB share already configured with different capitalisation (`LANDrive` and
+  `LANdrive`) was offered again as a new mount.
 
 ---
 

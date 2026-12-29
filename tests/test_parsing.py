@@ -7,6 +7,7 @@ from mountbridge.parsing import (
     parse_showmount,
     parse_smb_error,
     parse_smbclient,
+    same_share,
     slugify,
     unescape,
     valid_host,
@@ -104,3 +105,12 @@ def test_share_uri(uri, want):
 def test_share_uri_rejected(uri):
     with pytest.raises(ValueError):
         parse_share_uri(uri)
+
+
+@pytest.mark.parametrize("mtype, a, b, want", [
+    ("smb", "LANDrive", "LANdrive", True), ("smb", "/Media/", "media", True),
+    ("smb", "media", "media2", False), ("nfs", "/Export", "/export", False),
+    ("nfs", "/export/", "/export", True), ("sshfs", "/A", "/a", False), ("smb", None, "", True),
+])
+def test_same_share(mtype, a, b, want):
+    assert same_share(mtype, a, b) is want

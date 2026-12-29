@@ -78,6 +78,12 @@ def valid_host(host: str) -> bool:
     return bool(host) and len(host) <= 253 and bool(_HOST.match(host))
 
 
+def same_share(mtype: str, a: str | None, b: str | None) -> bool:
+    """Do two remote paths name the same share? SMB names ignore case; NFS and SSHFS don't."""
+    a, b = (a or "").strip("/"), (b or "").strip("/")
+    return a.casefold() == b.casefold() if mtype == "smb" else a == b
+
+
 # ── Share addresses (mountbridge --add) ──────────────────────────────────────
 
 # KIO gives Windows hosts found by WS-Discovery this pseudo-domain; it tries
