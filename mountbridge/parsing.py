@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from urllib.parse import unquote, urlsplit
 
 # ── /proc/self/mountinfo ─────────────────────────────────────────────────────
 
@@ -75,6 +76,60 @@ _HOST = re.compile(rf"^(?:{_LABEL}(?:\.{_LABEL})*\.?|\[[0-9A-Fa-f:.]+\])$")
 def valid_host(host: str) -> bool:
     """Hostname, IPv4 address or bracketed IPv6 address. Rejects leading '-' (option injection)."""
     return bool(host) and len(host) <= 253 and bool(_HOST.match(host))
+
+
+# ── Share addresses (mountbridge --add) ──────────────────────────────────────
+
+# KIO gives Windows hosts found by WS-Discovery this pseudo-domain; it tries
+# <host>.local for them first, so do the same.
+_WSD_SUFFIX = ".kio-discovery-wsd"
+_URI_TYPES = {"smb": "smb", "cifs": "smb", "nfs": "nfs", "sftp": "sshfs", "fish": "sshfs"}
+
+
+@dataclass(frozen=True)
+class ShareURI:
+    mount_type: str
+    host: str
+    path: str
+    username: str | None = None
+    domain: str | None = None
+    port: int | None = None
+
+
+def parse_share_uri(uri: str) -> ShareURI:
+    """Turn a file manager address (smb://, sftp://, nfs://) into mount fields.
+
+    A password in the address is ignored. Raises ValueError with a user-facing message.
+    """
+    try:
+        u = urlsplit(uri)
+        port = u.port
+    except ValueError:
+        raise ValueError(f"Not a valid address: {uri}") from None
+    mtype = _URI_TYPES.get(u.scheme.lower())
+    if not mtype:
+        raise ValueError("Only smb://, sftp:// and nfs:// addresses can be added.")
+    host = u.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if host.endswith(_WSD_SUFFIX):
+        host = host[:-len(_WSD_SUFFIX)] + ".local"
+    if not valid_host(host):
+        raise ValueError(f"No valid server name in the address: {u.scheme}://{host}")
+    path = unquote(u.path)
+    if any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise ValueError("The address contains control characters.")
+    if mtype == "smb":
+        path = path.strip("/")
+        if not path:
+            raise ValueError(f"{host} is a server, not a share. Open it and pick a share.")
+    elif mtype == "nfs" and path.strip("/") == "":
+        raise ValueError(f"{host} is a server, not an export. Open it and pick an export.")
+    # urlsplit().username keeps percent-escapes; SMB may carry DOMAIN;user.
+    user, domain = unquote(u.username or ""), None
+    if mtype == "smb" and ";" in user:
+        domain, user = user.split(";", 1)
+    return ShareURI(mtype, host, path or "/", user or None, domain or None, port)
 
 
 # ── Discovery tool output ────────────────────────────────────────────────────

@@ -25,6 +25,7 @@
 | **XFCE native** | Uses xfwm4 server-side decorations (no GTK CSD) — title bar, min/max/close behave normally |
 | **System tray** | Ayatana AppIndicator3 with Open/Quit menu; falls back to `Gtk.StatusIcon`. Closing the window keeps MountBridge running in the tray |
 | **File manager integration** | **Open Folder** opens a mount in Thunar (or your default file manager); the bookmark toggle adds it to the file manager's side pane |
+| **KDE Plasma** | Uses what Plasma already provides — see [KDE Plasma](#kde-plasma) |
 | **Notifications** | libnotify desktop notification on mount/unmount success or failure |
 | **Keyboard shortcuts** | Ctrl+N — add a mount · Ctrl+Q — quit |
 | **Least privilege** | NFS/SMB go through a small validating root helper; SSHFS never uses root |
@@ -51,6 +52,26 @@ The two work together rather than compete: **Open Folder** opens a mount in
 Thunar, and the bookmark toggle on each mount adds it to Thunar's side pane.
 That matters for NFS/SMB, whose real mountpoints live under
 `/mnt/mountbridge/` and don't appear there on their own.
+
+---
+
+## KDE Plasma
+
+MountBridge detects Plasma and leaves to it what it already does:
+
+| Job | Handled by |
+|---|---|
+| Showing mounts in the file manager | Dolphin lists mounted shares by itself, under **Remote** (older versions put SSHFS under **Devices**), so the sidebar toggle is hidden |
+| Unmounting from the file manager | Dolphin's own unmount/eject on that entry; NFS and SMB shares are passed to the MountBridge helper (this works for a plain `umount` on any desktop) |
+| Finding shares | Browse **Network** in Dolphin, right-click a share and choose **Add to MountBridge…** The built-in Discover page still works |
+| Passwords | KWallet, through its Secret Service interface or its own API |
+| Window title bars | KWin, including for the Add/Edit dialog |
+
+The menu entry runs `mountbridge --add ADDRESS`, which also works from a terminal or
+script with `smb://`, `sftp://` and `nfs://` addresses.
+
+Moving from Xfce to Plasma: passwords saved in gnome-keyring aren't copied to
+KWallet. Edit each mount and enter its password once.
 
 ---
 
@@ -180,6 +201,9 @@ The helper is the security boundary. It:
 - reads SMB credentials from stdin and never from the command line;
 - unmounts only nfs/cifs mounts in the caller's own directory (`--force`,
   i.e. `umount -f -l`, detaches one whose server has gone);
+- registers each mount with `uhelper=mountbridge`, so your own `umount` (or a file
+  manager's eject button) reaches the helper through `/usr/sbin/umount.mountbridge`,
+  a small script with no privileges of its own;
 - removes a mountpoint directory once it's unmounted, and `tidy` (run at
   startup) removes empty, unused ones left by older versions.
 
@@ -243,6 +267,7 @@ mountbridge/
 │   ├── store.py           # ConfigStore (JSON) + CredentialStore (keyring)
 │   ├── ops.py             # MountOps + LiveMountScanner
 │   ├── parsing.py         # Pure parsers/validators (mountinfo, discovery output)
+│   ├── desktop.py         # Which desktop is running (KDE or not)
 │   ├── discovery.py       # Avahi/smbclient/showmount discovery
 │   ├── widgets.py         # GTK widget classes
 │   └── window.py          # MainWindow + MountBridgeApp
@@ -251,6 +276,8 @@ mountbridge/
 │   ├── mountbridge-helper # Root helper for NFS/SMB
 │   ├── mountbridge.desktop
 │   ├── mountbridge.sudoers
+│   ├── mountbridge-servicemenu.desktop  # Dolphin: "Add to MountBridge…"
+│   ├── umount.mountbridge # Lets users `umount` their own NFS/SMB shares
 │   └── icons/mountbridge.svg
 ├── tests/                 # pytest suite (no display needed)
 ├── install.sh
@@ -277,7 +304,9 @@ pipx uninstall mountbridge
 rm -f ~/.local/share/applications/mountbridge.desktop
 rm -f ~/.local/share/icons/hicolor/scalable/apps/mountbridge.svg
 rm -f ~/.config/autostart/mountbridge.desktop
-sudo rm -f /etc/sudoers.d/mountbridge /usr/local/libexec/mountbridge-helper
+rm -f ~/.local/share/kio/servicemenus/mountbridge.desktop
+sudo rm -f /etc/sudoers.d/mountbridge /usr/local/libexec/mountbridge-helper \
+           /usr/sbin/umount.mountbridge
 ```
 
 Your mount definitions stay in `~/.config/mountbridge/` either way; delete that

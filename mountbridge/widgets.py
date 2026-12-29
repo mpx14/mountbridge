@@ -10,9 +10,11 @@ from typing import Callable, Optional
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Pango
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk, Pango
 
 from .constants import MOUNTS_DIR, SYS_MOUNT_BASE
+from .desktop import is_kde
 from .discovery import Discovery
 from .models import LiveMount, MountConfig, MountType
 from .ops import default_roaming
@@ -33,7 +35,8 @@ def _css(widget, *classes):
 class MountDialog(Gtk.Dialog):
     def __init__(self, parent, mount: Optional[MountConfig] = None, prefill=None,
                  password: str = ""):
-        super().__init__(transient_for=parent, modal=True, use_header_bar=True)
+        # A GTK header bar replaces the window manager's title bar; Plasma's own fits better.
+        super().__init__(transient_for=parent, modal=True, use_header_bar=not is_kde())
         self.set_title("Edit Mount" if mount else "Add Mount")
         self.set_default_size(500, -1)
         self.edit = mount
@@ -48,6 +51,8 @@ class MountDialog(Gtk.Dialog):
         self.set_default_response(Gtk.ResponseType.OK)
 
         c = self.get_content_area()
+        if is_kde():
+            c = self._scrolled(c)  # the buttons are below the form: keep them on screen
         c.set_spacing(0)
         c.set_margin_start(22)
         c.set_margin_end(22)
@@ -181,6 +186,28 @@ class MountDialog(Gtk.Dialog):
         self.show_all()
         self._type_changed(self.type_combo)
 
+    def _scrolled(self, area) -> Gtk.Box:
+        """A form box inside area that scrolls once it's taller than the screen."""
+        display = Gdk.Display.get_default()
+        parent = self.get_transient_for()
+        gdkwin = parent.get_window() if parent else None
+        monitor = (display.get_monitor_at_window(gdkwin) if gdkwin
+                   else display.get_monitor(0))
+        height = monitor.get_workarea().height if monitor else 768
+        self._scroll = Gtk.ScrolledWindow()
+        self._scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._scroll.set_propagate_natural_height(True)
+        self._scroll.set_max_content_height(max(300, height - 160))  # title bar, buttons, panel
+        area.pack_start(self._scroll, True, True, 0)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._scroll.add(box)
+        return box
+
+    def _fit(self):
+        """Resize to the fields now shown (a scrolled form doesn't push the window)."""
+        if getattr(self, "_scroll", None):
+            self.resize(max(500, self.get_size()[0]), self.get_preferred_height()[1])
+
     def _lbl(self, parent, text):
         parent.pack_start(_css(Gtk.Label(label=text, xalign=0), "mb-field-label"),
                           False, False, 0)
@@ -211,6 +238,7 @@ class MountDialog(Gtk.Dialog):
         else:
             self.local_hint.set_text(
                 f"Mounted at {SYS_MOUNT_BASE}/<name>; this path becomes a shortcut to it.")
+        self._fit()
 
     def _browse_local(self, _):
         d = Gtk.FileChooserDialog(title="Choose Local Path", transient_for=self,
@@ -580,7 +608,11 @@ class DiscoveryPanel(Gtk.Box):
         self.lb.set_selection_mode(Gtk.SelectionMode.NONE)
         scroll.add(self.lb)
 
-        self._add_hint("Use the scanner above to find NFS and SMB shares on your network.")
+        hint = "Use the scanner above to find NFS and SMB shares on your network."
+        if is_kde():
+            hint += (" You can also browse to a share under Network in Dolphin, "
+                     "right-click it and choose Add to MountBridge.")
+        self._add_hint(hint)
         self.show_all()
 
     def _mode_changed(self, combo):

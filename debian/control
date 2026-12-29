@@ -33,13 +33,13 @@ Depends:
 Recommends:
  avahi-utils,
  gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1,
- gnome-keyring | keepassxc | kwalletmanager,
+ gnome-keyring | kwallet6 | libkf5wallet-bin | keepassxc | kwalletmanager,
  pkexec,
  smbclient,
  xdg-utils,
 Description: network mount manager for NFS, SMB/CIFS and SSHFS
- MountBridge is a GTK3 desktop application, designed for Xfce, for managing
- network mounts. It mounts NFS exports, SMB/CIFS shares and SSHFS
+ MountBridge is a GTK3 desktop application, designed for Xfce and working with
+ KDE Plasma, for managing network mounts. It mounts NFS exports, SMB/CIFS shares and SSHFS
  connections, keeps passwords in the system keyring, shows mounts made
  outside the application, and can discover SMB and NFS servers on the
  local network.

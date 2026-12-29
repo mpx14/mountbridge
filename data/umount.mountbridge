@@ -1,0 +1,31 @@
+#!/bin/sh
+# umount.mountbridge: lets a normal user unmount their own MountBridge share with
+# plain `umount`, and so with the eject button in Dolphin and other file managers.
+#
+# umount(8) runs this, as the calling user, for mounts registered with
+# uhelper=mountbridge (see register_uhelper in mountbridge-helper). It holds no
+# privileges: the root helper does the work and makes every check.
+#
+# Called as: umount.mountbridge DIR [-nlfvr] [-N namespace] [-t type]
+# @HELPER@ is replaced at install time.
+
+base="/mnt/mountbridge/$(id -un)/"
+dir=
+mode=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -N|-t) [ $# -gt 1 ] && shift ;;
+        -*f*)  mode=--force ;;
+        -*l*)  [ -n "$mode" ] || mode=--lazy ;;
+        -*)    ;;
+        *)     dir=$1 ;;
+    esac
+    shift
+done
+
+case "$dir" in
+    "$base"?*) ;;
+    *) echo "umount.mountbridge: not one of your MountBridge mounts: $dir" >&2; exit 1 ;;
+esac
+
+exec sudo -n @HELPER@ umount "${dir#"$base"}" ${mode:+"$mode"}

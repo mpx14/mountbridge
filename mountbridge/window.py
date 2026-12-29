@@ -27,10 +27,11 @@ for _ns in ("AyatanaAppIndicator3", "AppIndicator3"):
 from . import bookmarks
 from . import ops as ops_mod
 from .constants import APP_ID, APP_NAME, APP_VERSION, CSS
+from .desktop import is_kde
 from .discovery import Discovery
 from .models import LiveMount, MountConfig, MountType
 from .ops import LiveMountScanner, MountOps, is_dead_error, mounted_paths
-from .parsing import read_mounts, valid_host
+from .parsing import parse_share_uri, read_mounts, valid_host
 from .store import ConfigStore, CredentialError, CredentialStore
 from .widgets import (
     DiscoveryPanel,
@@ -60,8 +61,11 @@ def notify(title: str, body: str, ok: bool):
     if not Notify.is_initted():
         return
     icon = "drive-harddisk-symbolic" if ok else "dialog-error-symbolic"
+    n = Notify.Notification.new(title, body, icon)
+    # Ties the notification to our .desktop file: name, icon and per-app settings.
+    n.set_hint("desktop-entry", GLib.Variant("s", "mountbridge"))
     try:
-        Notify.Notification.new(title, body, icon).show()
+        n.show()
     except GLib.Error:
         pass  # no notification daemon running
 
@@ -83,6 +87,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self._pending: Set[str] = set()              # detached; remount once the server is back
         self._health_running = False
         self._health_timer = 0
+        self._dialog_open = False
+        # Dolphin lists every mounted network share itself (under Remote), and doesn't
+        # read GTK bookmarks, so the sidebar toggle would do nothing useful on KDE.
+        self._sidebar_toggle = not is_kde()
 
         self._apply_css()
         self._build()
@@ -285,7 +293,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._forget_unmounted_dead(mounted)
         for m in self.cfg.mounts:
             card = MountCard(m, self._toggle, self._open, self._do_edit, self._do_delete,
-                             self._bookmark, self._is_bookmarked(m), on_detach=self._detach)
+                             self._bookmark if self._sidebar_toggle else None,
+                             self._is_bookmarked(m), on_detach=self._detach)
             card.update(self.ops.is_mounted(m, mounted), m.id in self._busy, m.id in self._dead)
             self._cards[m.id] = card
             self.lb.add(card)
@@ -730,6 +739,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _run_dialog(self, d: MountDialog) -> Optional[dict]:
         """Keep the dialog open until the input validates or the user cancels."""
+        self._dialog_open = True
         try:
             while d.run() == Gtk.ResponseType.OK:
                 err = d.validate()
@@ -738,6 +748,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 d.show_error(err)
             return None
         finally:
+            self._dialog_open = False
             d.destroy()
 
     def _confirm(self, title: str, body: str) -> bool:
@@ -840,12 +851,35 @@ class MainWindow(Gtk.ApplicationWindow):
         local, _ = self._propose_discovered(host, path, mtype)
         prefill = MountConfig(id="", name=self._discovered_name(host, path), mount_type=mtype,
                               host=host, remote_path=path or "", local_path=local,
-                              username=creds.get("username"), domain=creds.get("domain"))
+                              username=creds.get("username"), domain=creds.get("domain"),
+                              port=creds.get("port"), options=creds.get("options") or "")
         v = self._run_dialog(MountDialog(self, prefill=prefill,
                                          password=creds.get("password") or ""))
         if v:
             self._save_new(v)
             self._show_mounts()
+
+    def add_from_uri(self, uri: str):
+        """`mountbridge --add ADDRESS`, e.g. from Dolphin's context menu."""
+        if self._dialog_open:
+            self.status_lbl.set_text("  Finish the open dialog first, then add the share again.")
+            return False
+        try:
+            s = parse_share_uri(uri)
+        except ValueError as e:
+            self._error_dialog("Can't add this address", str(e))
+            return False
+        existing = self._find_configured(s.host, s.path, s.mount_type)
+        if existing:
+            self._show_mounts()
+            self._info_dialog("Already added", f'This share is set up as "{existing.name}".')
+            return False
+        # Only SSHFS has a port field; for SMB and NFS it's a mount option.
+        sshfs = s.mount_type == MountType.SSHFS
+        self._add_discovered(s.host, s.path, s.mount_type, {
+            "username": s.username, "domain": s.domain, "port": s.port if sshfs else None,
+            "options": f"port={s.port}" if s.port and not sshfs else ""})
+        return False
 
     def _import_live(self, lm: LiveMount):
         """Open the add dialog pre-filled from a live unmanaged mount."""
@@ -915,7 +949,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
 class MountBridgeApp(Gtk.Application):
     def __init__(self, start_hidden: bool = False):
-        super().__init__(application_id=APP_ID)
+        # A second `mountbridge …` hands its arguments to the running instance.
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.start_hidden = start_hidden
         self.cfg: Optional[ConfigStore] = None
         self.win: Optional[MainWindow] = None
@@ -925,6 +961,7 @@ class MountBridgeApp(Gtk.Application):
     def do_startup(self):
         Gtk.Application.do_startup(self)
         Notify.init(APP_NAME)
+        Gtk.Window.set_default_icon_name("mountbridge")
         self.cfg = ConfigStore()
         self.creds = CredentialStore()
         self.ops = MountOps(self.creds)
@@ -934,6 +971,13 @@ class MountBridgeApp(Gtk.Application):
             act.connect("activate", cb)
             self.add_action(act)
             self.set_accels_for_action(f"app.{name}", [accel])
+
+    def do_command_line(self, cl):
+        args = cl.get_arguments()[1:]
+        self.activate()
+        if "--add" in args[:-1]:
+            GLib.idle_add(self.win.add_from_uri, args[args.index("--add") + 1])
+        return 0
 
     def _add_mount(self):
         self.win.present()
@@ -974,6 +1018,10 @@ class MountBridgeApp(Gtk.Application):
                 return True
             except Exception as e:
                 print(f"[tray] AppIndicator failed: {e}", file=sys.stderr)
+        if "Wayland" in type(Gdk.Display.get_default()).__name__:
+            # StatusIcon is X11-only. It "works" on Wayland but is never shown, so closing
+            # the window (or --hidden) would leave MountBridge running with no way in.
+            return False
         try:
             si = Gtk.StatusIcon.new_from_icon_name("drive-harddisk-symbolic")
             si.set_tooltip_text(APP_NAME)
@@ -988,6 +1036,5 @@ class MountBridgeApp(Gtk.Application):
 
 
 def main():
-    argv = [a for a in sys.argv if a != "--hidden"]
-    app = MountBridgeApp(start_hidden=len(argv) != len(sys.argv))
-    sys.exit(app.run(argv))
+    app = MountBridgeApp(start_hidden="--hidden" in sys.argv and "--add" not in sys.argv)
+    sys.exit(app.run(sys.argv))
