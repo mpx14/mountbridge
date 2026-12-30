@@ -7,6 +7,33 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **KDE Plasma integration.** Dolphin's context menu gains **Add to MountBridge…**
+  for `smb://`, `sftp://` and `nfs://` folders. The file manager sidebar toggle is
+  hidden on Plasma, where Dolphin lists mounted shares itself, and the Add/Edit
+  dialog uses KWin's title bar.
+- `mountbridge --add ADDRESS` opens the Add Mount dialog filled in from an address,
+  in the running instance if there is one.
+- **Settings: turn NFS, SMB and SSHFS on or off.** A type that is off is hidden from
+  the sidebar, the Add dialog and Discover, and isn't scanned for or auto-mounted.
+  Its saved mounts are kept, and shares that are mounted stay listed until unmounted.
+- **Unmount NFS/SMB shares from the file manager** or with a plain `umount`, on any
+  desktop. Mounts are registered with `uhelper=mountbridge`, which leads back to
+  the root helper and its checks. Shares mounted before upgrading need remounting.
+
+### Changed
+- Notifications carry the application's desktop entry, and windows its icon.
+- Package: KWallet satisfies the keyring recommendation, so installing on Plasma
+  doesn't pull in gnome-keyring.
+
+### Fixed
+- On Wayland without the AppIndicator library, closing the window or starting with
+  `--hidden` left MountBridge running with no window and no tray icon.
+- **Mount** and **Import** button labels were unreadable (white on white) with the
+  Breeze and Adwaita themes.
+- An SMB share already configured with different capitalisation (`LANDrive` and
+  `LANdrive`) was offered again as a new mount.
+
 ---
 
 ## [1.5.0] — 2026-10-17

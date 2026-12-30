@@ -1,9 +1,13 @@
+import pytest
+
 from mountbridge.parsing import (
     parse_avahi,
     parse_mountinfo,
+    parse_share_uri,
     parse_showmount,
     parse_smb_error,
     parse_smbclient,
+    same_share,
     slugify,
     unescape,
     valid_host,
@@ -74,3 +78,39 @@ def test_parse_smb_error():
     assert parse_smb_error("session setup failed: NT_STATUS_LOGON_FAILURE\n").startswith("Login failed")
     assert parse_smb_error("do_connect: NT_STATUS_SOMETHING_NEW") == "NT_STATUS_SOMETHING_NEW"
     assert parse_smb_error("Disk|Public|System default share\n") is None
+
+
+@pytest.mark.parametrize("uri, want", [
+    ("smb://nas/media", ("smb", "nas", "media", None, None, None)),
+    ("smb://bob@nas.local/Media%20Files/sub/",
+     ("smb", "nas.local", "Media Files/sub", "bob", None, None)),
+    ("smb://WORK;bob:secret@nas:4450/x", ("smb", "nas", "x", "bob", "WORK", 4450)),
+    ("smb://WORK%3Bbob@nas/x", ("smb", "nas", "x", "bob", "WORK", None)),
+    ("smb://nas.kio-discovery-wsd/media", ("smb", "nas.local", "media", None, None, None)),
+    ("sftp://ben@srv:2222/home/ben", ("sshfs", "srv", "/home/ben", "ben", None, 2222)),
+    ("fish://srv", ("sshfs", "srv", "/", None, None, None)),
+    ("nfs://nas/export/data", ("nfs", "nas", "/export/data", None, None, None)),
+    ("smb://[fe80::1]/x", ("smb", "[fe80::1]", "x", None, None, None)),
+])
+def test_share_uri(uri, want):
+    s = parse_share_uri(uri)
+    assert (s.mount_type, s.host, s.path, s.username, s.domain, s.port) == want
+
+
+@pytest.mark.parametrize("uri", [
+    "", "/home/ben", "file:///etc", "http://nas/x", "smb://", "smb://nas", "smb://nas/",
+    "nfs://nas/", "smb://-oProxyCommand=x/y", "smb://nas:99999/x", "sftp://srv/a%0Ab",
+    "smb://[bad/x",
+])
+def test_share_uri_rejected(uri):
+    with pytest.raises(ValueError):
+        parse_share_uri(uri)
+
+
+@pytest.mark.parametrize("mtype, a, b, want", [
+    ("smb", "LANDrive", "LANdrive", True), ("smb", "/Media/", "media", True),
+    ("smb", "media", "media2", False), ("nfs", "/Export", "/export", False),
+    ("nfs", "/export/", "/export", True), ("sshfs", "/A", "/a", False), ("smb", None, "", True),
+])
+def test_same_share(mtype, a, b, want):
+    assert same_share(mtype, a, b) is want

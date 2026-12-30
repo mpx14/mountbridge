@@ -4,11 +4,13 @@ import sys
 
 from .constants import APP_NAME, APP_VERSION
 
-USAGE = f"""Usage: mountbridge [--hidden] [--version] [--help]
+USAGE = f"""Usage: mountbridge [--hidden] [--add ADDRESS] [--version] [--help]
 
 {APP_NAME} — network mount manager (NFS, SMB/CIFS, SSHFS).
 
   --hidden    start minimised to the tray (used by the autostart entry)
+  --add ADDR  open the Add Mount dialog filled in from an smb://, sftp:// or
+              nfs:// address (used by Dolphin's "Add to MountBridge")
   --version   print the version and exit
   --help      show this help and exit
 """
@@ -22,6 +24,9 @@ def main():
     if "--help" in args or "-h" in args:
         print(USAGE, end="")
         return 0
+    if args and args[-1] == "--add":
+        print("mountbridge: --add needs an address, e.g. smb://nas/media", file=sys.stderr)
+        return 2
     from .window import main as gui_main  # imports GTK
     return gui_main()
 

@@ -74,6 +74,12 @@ ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 mkdir -p "$APPS_DIR" "$ICON_DIR"
 install -m 644 "$REPO_DIR/data/mountbridge.desktop" "$APPS_DIR/mountbridge.desktop"
 install -m 644 "$REPO_DIR/data/icons/mountbridge.svg" "$ICON_DIR/mountbridge.svg"
+# Dolphin's "Add to MountBridge". KDE only runs a user-installed menu if it's executable.
+MENU_DIR="$HOME/.local/share/kio/servicemenus"
+mkdir -p "$MENU_DIR"
+sed "s|^Exec=mountbridge|Exec=$HOME/.local/bin/mountbridge|" \
+    "$REPO_DIR/data/mountbridge-servicemenu.desktop" > "$MENU_DIR/mountbridge.desktop"
+chmod 755 "$MENU_DIR/mountbridge.desktop"
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 xdg-desktop-menu forceupdate 2>/dev/null || true
 ok "Desktop entry and icon installed"
@@ -119,6 +125,8 @@ if [[ "$ans_sudo" =~ ^[Yy]$ ]]; then
     fi
     getent group "$GROUP" >/dev/null || sudo groupadd --system "$GROUP"
     sudo install -D -o root -g root -m 755 "$REPO_DIR/data/mountbridge-helper" "$HELPER_DST"
+    sed "s|@HELPER@|$HELPER_DST|g" "$REPO_DIR/data/umount.mountbridge" \
+        | sudo install -o root -g root -m 755 /dev/stdin /usr/sbin/umount.mountbridge
     sudo install -o root -g root -m 440 "$SUDOERS_TMP" "$SUDOERS_DST"
     ok "Helper installed at $HELPER_DST; sudoers rule at $SUDOERS_DST"
     if id -nG "$USER" | tr ' ' '\n' | grep -qx "$GROUP"; then
@@ -141,7 +149,7 @@ header "7. Keyring"
 if pgrep -x gnome-keyring-daemon &>/dev/null || pgrep -x kwalletd5 &>/dev/null || pgrep -x kwalletd6 &>/dev/null; then
     ok "Keyring daemon running"
 else
-    warn "No keyring daemon detected. Install: sudo apt install gnome-keyring"
+    warn "No keyring daemon detected. On XFCE: sudo apt install gnome-keyring. On KDE, enable KWallet in System Settings."
 fi
 
 # Done

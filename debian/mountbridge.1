@@ -4,6 +4,8 @@ mountbridge \- network mount manager for NFS, SMB/CIFS and SSHFS
 .SH SYNOPSIS
 .B mountbridge
 .RB [ \-\-hidden ]
+.RB [ \-\-add
+.IR address ]
 .RB [ \-\-version ]
 .RB [ \-\-help ]
 .SH DESCRIPTION
@@ -26,6 +28,15 @@ nfs, nfs4 and cifs, only allow-listed mount options, and always adds
 .TP
 .B \-\-hidden
 Start minimised to the system tray.
+.TP
+.BI \-\-add " address"
+Open the Add Mount dialog filled in from an
+.BR smb:// ,
+.B sftp://
+or
+.B nfs://
+address. Dolphin's "Add to MountBridge" menu entry uses this. If MountBridge
+is already running, the running instance opens the dialog.
 .TP
 .B \-\-version
 Print the version and exit.
@@ -61,6 +72,11 @@ Mount definitions.
 .TP
 .I /etc/sudoers.d/mountbridge
 Grants the mountbridge group use of the root helper.
+.TP
+.I /usr/sbin/umount.mountbridge
+Lets users unmount their own NFS and SMB shares with
+.BR umount (8)
+or a file manager's eject button. Unprivileged; it calls the root helper.
 .SH SEE ALSO
 .BR mount.nfs (8),
 .BR mount.cifs (8),

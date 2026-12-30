@@ -24,6 +24,9 @@ Design:
   * Filesystem type, source and options are allow-listed; nosuid,nodev are
     always appended; uid/gid for cifs are forced to the invoking user.
   * umount only acts on nfs/cifs mounts under the caller's own directory.
+  * Mounts are registered with uhelper=mountbridge, so a plain `umount` by the
+    user (Dolphin's eject button) comes back here through umount.mountbridge,
+    which is unprivileged and subject to the same checks.
 """
 import os
 import pwd
@@ -40,6 +43,7 @@ SAFE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"}
 FSTYPES = {"nfs", "nfs4", "cifs"}
 UMOUNT_FLAGS = {None: [], "--lazy": ["-l"], "--force": ["-f", "-l"]}
 RUN_TIMEOUT = 45        # the GUI waits 60 s, so it always hears our answer
+UMOUNT_HOOK = "/sbin/umount.mountbridge"  # what umount(8) runs for uhelper=mountbridge
 CRED_MAX_AGE = 300      # leftover credential files older than this are removed
 TIDY_MIN_AGE = 600      # tidy leaves mountpoint dirs touched more recently alone
 
@@ -165,6 +169,43 @@ def mount_table():
                 mp = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), left[4])
                 table[mp] = right[0]
     return table
+
+
+def mount_source(path):
+    """The source the kernel reports for the mount at path, or None."""
+    source = None
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as f:
+        for line in f:
+            pre, _, post = line.partition(" - ")
+            left, right = pre.split(), post.split()
+            if len(left) > 4 and len(right) > 1:
+                mp, src = (re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+                           for s in (left[4], right[1]))
+                if mp == path:
+                    source = src
+    return source
+
+
+def register_uhelper(fstype, target):
+    """Record uhelper=mountbridge for a finished mount in /run/mount/utab.
+
+    It can't be a mount option: mount.cifs passes it to the kernel, which rejects
+    it. `mount -f -i` only updates the table; it makes no mount(2) call and runs no
+    mount.<type> program. Best effort: without it the share still works, but only
+    MountBridge can unmount it.
+    """
+    if not os.path.exists(UMOUNT_HOOK):
+        return False
+    try:
+        source = mount_source(target)
+        if not source:
+            return False
+        r = subprocess.run(["mount", "-f", "-i", "-t", fstype, "-o", "uhelper=mountbridge",
+                            "--", source, target], env=SAFE_ENV, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=5)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def mounted_at(path):
@@ -295,6 +336,8 @@ def do_mount(fstype, source, name, options, stdin_text):
         rc = run(["mount", "-t", fstype, "-o", ",".join(opts), "--", source, target])
         if rc != 0:
             remove_mountpoint(target)  # don't leave an empty dir behind a failed mount
+        else:
+            register_uhelper(fstype, target)
         return rc
     finally:
         if cred_path:

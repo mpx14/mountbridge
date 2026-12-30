@@ -27,16 +27,20 @@ for _ns in ("AyatanaAppIndicator3", "AppIndicator3"):
 from . import bookmarks
 from . import ops as ops_mod
 from .constants import APP_ID, APP_NAME, APP_VERSION, CSS
+from .desktop import is_kde
 from .discovery import Discovery
 from .models import LiveMount, MountConfig, MountType
 from .ops import LiveMountScanner, MountOps, is_dead_error, mounted_paths
-from .parsing import read_mounts, valid_host
+from .parsing import parse_share_uri, read_mounts, same_share, valid_host
+from .settings import ALL_TYPES, Settings
 from .store import ConfigStore, CredentialError, CredentialStore
 from .widgets import (
+    TYPE_LABELS,
     DiscoveryPanel,
     MountCard,
     MountDialog,
     SectionRow,
+    SettingsPanel,
     UnmanagedMountCard,
     default_local_path,
 )
@@ -60,8 +64,11 @@ def notify(title: str, body: str, ok: bool):
     if not Notify.is_initted():
         return
     icon = "drive-harddisk-symbolic" if ok else "dialog-error-symbolic"
+    n = Notify.Notification.new(title, body, icon)
+    # Ties the notification to our .desktop file: name, icon and per-app settings.
+    n.set_hint("desktop-entry", GLib.Variant("s", "mountbridge"))
     try:
-        Notify.Notification.new(title, body, icon).show()
+        n.show()
     except GLib.Error:
         pass  # no notification daemon running
 
@@ -73,6 +80,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.creds = creds
         self.ops = ops
         self.disc = Discovery()
+        self.settings = Settings()
         self.scanner = LiveMountScanner()
         self.filter_type = "all"
         self._busy: Set[str] = set()                 # mount ids with an operation running
@@ -83,6 +91,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self._pending: Set[str] = set()              # detached; remount once the server is back
         self._health_running = False
         self._health_timer = 0
+        self._dialog_open = False
+        # Dolphin lists every mounted network share itself (under Remote), and doesn't
+        # read GTK bookmarks, so the sidebar toggle would do nothing useful on KDE.
+        self._sidebar_toggle = not is_kde()
 
         self._apply_css()
         self._build()
@@ -168,13 +180,18 @@ class MainWindow(Gtk.ApplicationWindow):
         self.status_lbl.get_style_context().add_class("mb-statusbar")
         mp.pack_start(self.status_lbl, False, False, 0)
 
-        self.stack.add_named(DiscoveryPanel(self.disc, self._add_discovered, self._propose_discovered), "discovery")
+        self.disc_panel = DiscoveryPanel(self.disc, self._add_discovered,
+                                         self._propose_discovered)
+        self.stack.add_named(self.disc_panel, "discovery")
+        self.settings_panel = SettingsPanel(self.settings, self._type_toggled)
+        self.stack.add_named(self.settings_panel, "settings")
 
         # Sidebar last: its row-selected handler touches self.lb / self.stack.
         root.pack_start(self._build_sidebar(), False, True, 0)
         root.pack_start(self.stack, True, True, 0)
 
         vbox.show_all()
+        self._apply_types()
         self.stack.set_visible_child_name("mounts")
         self.nav_lb.select_row(self._nav_rows[0])
 
@@ -231,8 +248,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.tools_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.tools_lb.connect("row-selected", self._tools_selected)
         sb.pack_start(self.tools_lb, False, False, 0)
-        drow, _ = nav_row("network-wireless-symbolic", "Discover")
-        self.tools_lb.add(drow)
+        self._disc_row, _ = nav_row("network-wireless-symbolic", "Discover")
+        self._disc_row._page = "discovery"
+        self.tools_lb.add(self._disc_row)
+        srow, _ = nav_row("preferences-system-symbolic", "Settings")
+        srow._page = "settings"
+        self.tools_lb.add(srow)
 
         sb.show_all()
         return sb
@@ -249,10 +270,44 @@ class MainWindow(Gtk.ApplicationWindow):
     def _tools_selected(self, _lb, row):
         if row:
             self.nav_lb.unselect_all()
-            self.stack.set_visible_child_name("discovery")
+            self.stack.set_visible_child_name(row._page)
 
     def _show_mounts(self):
         self.nav_lb.select_row(self._nav_rows[0])
+
+    # ── Mount types on/off ───────────────────────────────────────────────────
+
+    def _apply_types(self):
+        """Show only enabled types in the sidebar and in Discover."""
+        on = self.settings.enabled
+        for row in self._nav_rows:
+            row.set_visible(row._key == "all" or row._key in on)
+        self._disc_row.set_visible(bool(on & {"smb", "nfs"}))  # SSHFS has no discovery
+        self.disc_panel.set_types(on)
+        if self.filter_type != "all" and self.filter_type not in on:
+            self.filter_type = "all"
+
+    def _type_toggled(self, mtype: str, on: bool):
+        try:
+            self.settings.set_enabled(mtype, on)
+        except (OSError, ValueError) as e:
+            GLib.idle_add(self._error_dialog, "Setting not saved", str(e))
+        else:
+            if not on:
+                self._pending -= {m.id for m in self.cfg.mounts if m.mount_type == mtype}
+            self._apply_types()
+            self._populate()
+        self.settings_panel.sync()
+
+    def _listed(self, mounted: Set[str]) -> list:
+        """Configured mounts to show: enabled types, plus anything still mounted or busy."""
+        return [m for m in self.cfg.mounts
+                if self.settings.is_enabled(m.mount_type) or m.id in self._busy
+                or self.ops.is_mounted(m, mounted)]
+
+    def _scan_unmanaged(self, entries) -> list:
+        return [lm for lm in self.scanner.scan(self._known_paths(), entries)
+                if self.settings.is_enabled(lm.mount_type)]
 
     # ── Filter ───────────────────────────────────────────────────────────────
 
@@ -283,21 +338,23 @@ class MainWindow(Gtk.ApplicationWindow):
         entries = read_mounts()
         mounted = mounted_paths(entries)
         self._forget_unmounted_dead(mounted)
-        for m in self.cfg.mounts:
+        listed = self._listed(mounted)
+        for m in listed:
             card = MountCard(m, self._toggle, self._open, self._do_edit, self._do_delete,
-                             self._bookmark, self._is_bookmarked(m), on_detach=self._detach)
+                             self._bookmark if self._sidebar_toggle else None,
+                             self._is_bookmarked(m), on_detach=self._detach)
             card.update(self.ops.is_mounted(m, mounted), m.id in self._busy, m.id in self._dead)
             self._cards[m.id] = card
             self.lb.add(card)
 
-        unmanaged = self.scanner.scan(self._known_paths(), entries)
+        unmanaged = self._scan_unmanaged(entries)
         self._unmanaged_key = tuple(sorted(lm.local_path for lm in unmanaged))
         if unmanaged:
             self.lb.add(SectionRow("UNMANAGED LIVE MOUNTS"))
             for lm in unmanaged:
                 self.lb.add(UnmanagedMountCard(lm, self._import_live, self._open_path,
                                                self._unmount_live))
-        if not self.cfg.mounts and not unmanaged:
+        if not listed and not unmanaged:
             self._empty_state()
 
         self.lb.show_all()
@@ -308,8 +365,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._refresh_queued = False
         entries = read_mounts()
         mounted = mounted_paths(entries)
-        unmanaged = self.scanner.scan(self._known_paths(), entries)
-        if tuple(sorted(lm.local_path for lm in unmanaged)) != self._unmanaged_key:
+        unmanaged = self._scan_unmanaged(entries)
+        if (tuple(sorted(lm.local_path for lm in unmanaged)) != self._unmanaged_key
+                or {m.id for m in self._listed(mounted)} != set(self._cards)):
             self._populate()
             return False
         self._forget_unmounted_dead(mounted)
@@ -354,14 +412,17 @@ class MainWindow(Gtk.ApplicationWindow):
         icon.get_style_context().add_class("mb-empty-icon")
         icon.set_pixel_size(80)
         box.pack_start(icon, False, False, 0)
-        t = Gtk.Label(label="No mounts configured yet")
+        t = Gtk.Label(label="No mounts to show" if self.cfg.mounts
+                      else "No mounts configured yet")
         t.get_style_context().add_class("mb-empty-title")
         box.pack_start(t, False, False, 0)
-        s = Gtk.Label(label="Add an NFS export, SMB share, or SSHFS connection\nto get started.",
+        types = " or ".join(TYPE_LABELS[t] for t in ALL_TYPES if t in self.settings.enabled)
+        s = Gtk.Label(label="Your saved mounts are of types turned off in Settings."
+                      if self.cfg.mounts else f"Add an {types} mount to get started.",
                       justify=Gtk.Justification.CENTER)
         s.get_style_context().add_class("mb-empty-sub")
         box.pack_start(s, False, False, 0)
-        btn = Gtk.Button(label="  + Add Your First Mount  ")
+        btn = Gtk.Button(label="  + Add Mount  " if self.cfg.mounts else "  + Add Your First Mount  ")
         btn.get_style_context().add_class("suggested-action")
         btn.set_halign(Gtk.Align.CENTER)
         btn.connect("clicked", lambda _: self._do_add())
@@ -371,7 +432,9 @@ class MainWindow(Gtk.ApplicationWindow):
     def _update_counts(self, mounted: Set[str], unmanaged: list):
         counts = {"all": 0, "nfs": 0, "smb": 0, "sshfs": 0}
         active = 0
-        for m in self.cfg.mounts:
+        listed = self._listed(mounted)
+        hidden = len(self.cfg.mounts) - len(listed)
+        for m in listed:
             counts["all"] += 1
             counts[m.mount_type] = counts.get(m.mount_type, 0) + 1
             active += self.ops.is_mounted(m, mounted)
@@ -387,6 +450,7 @@ class MainWindow(Gtk.ApplicationWindow):
             + (f"  •  {len(self._dead)} not responding" if self._dead else "")
             + (f"  •  {len(self._pending)} waiting for network" if self._pending else "")
             + (f"  •  {len(unmanaged)} unmanaged" if unmanaged else "")
+            + (f"  •  {hidden} hidden in Settings" if hidden else "")
         )
 
     # ── Mount operations (all run off the main thread) ───────────────────────
@@ -607,7 +671,8 @@ class MainWindow(Gtk.ApplicationWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _auto_mount(self):
-        pending = [m for m in self.cfg.mounts if m.auto_mount and not self.ops.is_mounted(m)]
+        pending = [m for m in self.cfg.mounts if m.auto_mount
+                   and self.settings.is_enabled(m.mount_type) and not self.ops.is_mounted(m)]
         if not pending:
             return False
         if Gio.NetworkMonitor.get_default().get_network_available():
@@ -627,7 +692,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 print(f"[cleanup] removed stale shortcut {path}", file=sys.stderr)
         except OSError:
             pass
-        if not any(m.mount_type != MountType.SSHFS for m in self.cfg.mounts):
+        if not any(m.mount_type != MountType.SSHFS and self.settings.is_enabled(m.mount_type)
+                   for m in self.cfg.mounts):
             self._auto_mount()
             return
 
@@ -712,7 +778,7 @@ class MainWindow(Gtk.ApplicationWindow):
             m = by_id.get(mid)
             if m is None or mid in self._busy:
                 continue
-            if m.auto_mount or m.roaming:
+            if (m.auto_mount or m.roaming) and self.settings.is_enabled(m.mount_type):
                 self._run_op(m, "reconnect", notify_ok=False)
             elif mid in newly_dead:
                 notify(m.name, "The server is not responding. Reconnect or detach it "
@@ -730,6 +796,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _run_dialog(self, d: MountDialog) -> Optional[dict]:
         """Keep the dialog open until the input validates or the user cancels."""
+        self._dialog_open = True
         try:
             while d.run() == Gtk.ResponseType.OK:
                 err = d.validate()
@@ -738,6 +805,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 d.show_error(err)
             return None
         finally:
+            self._dialog_open = False
             d.destroy()
 
     def _confirm(self, title: str, body: str) -> bool:
@@ -806,7 +874,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._store_password(m, v["password"])
 
     def _do_add(self):
-        v = self._run_dialog(MountDialog(self))
+        v = self._run_dialog(MountDialog(self, types=self.settings.enabled))
         if v:
             self._save_new(v)
 
@@ -817,10 +885,9 @@ class MainWindow(Gtk.ApplicationWindow):
         return leaf or host
 
     def _find_configured(self, host: str, path: Optional[str], mtype: str):
-        want = (path or "").strip("/")
         for m in self.cfg.mounts:
             if (m.mount_type == mtype and m.host.lower() == host.lower()
-                    and m.remote_path.strip("/") == want):
+                    and same_share(mtype, m.remote_path, path)):
                 return m
         return None
 
@@ -840,19 +907,49 @@ class MainWindow(Gtk.ApplicationWindow):
         local, _ = self._propose_discovered(host, path, mtype)
         prefill = MountConfig(id="", name=self._discovered_name(host, path), mount_type=mtype,
                               host=host, remote_path=path or "", local_path=local,
-                              username=creds.get("username"), domain=creds.get("domain"))
+                              username=creds.get("username"), domain=creds.get("domain"),
+                              port=creds.get("port"), options=creds.get("options") or "")
         v = self._run_dialog(MountDialog(self, prefill=prefill,
-                                         password=creds.get("password") or ""))
+                                         password=creds.get("password") or "",
+                                         types=self.settings.enabled))
         if v:
             self._save_new(v)
             self._show_mounts()
+
+    def add_from_uri(self, uri: str):
+        """`mountbridge --add ADDRESS`, e.g. from Dolphin's context menu."""
+        if self._dialog_open:
+            self.status_lbl.set_text("  Finish the open dialog first, then add the share again.")
+            return False
+        try:
+            s = parse_share_uri(uri)
+        except ValueError as e:
+            self._error_dialog("Can't add this address", str(e))
+            return False
+        if not self.settings.is_enabled(s.mount_type):
+            label = TYPE_LABELS[s.mount_type]
+            if not self._confirm(f"{label} is turned off",
+                                 f"Turn {label} mounts back on and add this share?"):
+                return False
+            self._type_toggled(s.mount_type, True)
+        existing = self._find_configured(s.host, s.path, s.mount_type)
+        if existing:
+            self._show_mounts()
+            self._info_dialog("Already added", f'This share is set up as "{existing.name}".')
+            return False
+        # Only SSHFS has a port field; for SMB and NFS it's a mount option.
+        sshfs = s.mount_type == MountType.SSHFS
+        self._add_discovered(s.host, s.path, s.mount_type, {
+            "username": s.username, "domain": s.domain, "port": s.port if sshfs else None,
+            "options": f"port={s.port}" if s.port and not sshfs else ""})
+        return False
 
     def _import_live(self, lm: LiveMount):
         """Open the add dialog pre-filled from a live unmanaged mount."""
         prefill = MountConfig(id="", name=f"{lm.host} {lm.remote_path}", mount_type=lm.mount_type,
                               host=lm.host, remote_path=lm.remote_path, local_path=lm.local_path,
                               username=lm.username, port=lm.port)
-        v = self._run_dialog(MountDialog(self, prefill=prefill))
+        v = self._run_dialog(MountDialog(self, prefill=prefill, types=self.settings.enabled))
         if v:
             self._save_new(v, fallback_path=lm.local_path)
 
@@ -861,7 +958,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._error_dialog("Unmount first",
                                f'Unmount "{mount.name}" before editing its settings.')
             return
-        v = self._run_dialog(MountDialog(self, mount=mount))
+        v = self._run_dialog(MountDialog(self, mount=mount, types=self.settings.enabled))
         if not v:
             return
         old_path, old_name = mount.local_path, mount.name
@@ -915,7 +1012,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
 class MountBridgeApp(Gtk.Application):
     def __init__(self, start_hidden: bool = False):
-        super().__init__(application_id=APP_ID)
+        # A second `mountbridge …` hands its arguments to the running instance.
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.start_hidden = start_hidden
         self.cfg: Optional[ConfigStore] = None
         self.win: Optional[MainWindow] = None
@@ -925,6 +1024,7 @@ class MountBridgeApp(Gtk.Application):
     def do_startup(self):
         Gtk.Application.do_startup(self)
         Notify.init(APP_NAME)
+        Gtk.Window.set_default_icon_name("mountbridge")
         self.cfg = ConfigStore()
         self.creds = CredentialStore()
         self.ops = MountOps(self.creds)
@@ -934,6 +1034,13 @@ class MountBridgeApp(Gtk.Application):
             act.connect("activate", cb)
             self.add_action(act)
             self.set_accels_for_action(f"app.{name}", [accel])
+
+    def do_command_line(self, cl):
+        args = cl.get_arguments()[1:]
+        self.activate()
+        if "--add" in args[:-1]:
+            GLib.idle_add(self.win.add_from_uri, args[args.index("--add") + 1])
+        return 0
 
     def _add_mount(self):
         self.win.present()
@@ -974,6 +1081,10 @@ class MountBridgeApp(Gtk.Application):
                 return True
             except Exception as e:
                 print(f"[tray] AppIndicator failed: {e}", file=sys.stderr)
+        if "Wayland" in type(Gdk.Display.get_default()).__name__:
+            # StatusIcon is X11-only. It "works" on Wayland but is never shown, so closing
+            # the window (or --hidden) would leave MountBridge running with no way in.
+            return False
         try:
             si = Gtk.StatusIcon.new_from_icon_name("drive-harddisk-symbolic")
             si.set_tooltip_text(APP_NAME)
@@ -988,6 +1099,5 @@ class MountBridgeApp(Gtk.Application):
 
 
 def main():
-    argv = [a for a in sys.argv if a != "--hidden"]
-    app = MountBridgeApp(start_hidden=len(argv) != len(sys.argv))
-    sys.exit(app.run(argv))
+    app = MountBridgeApp(start_hidden="--hidden" in sys.argv and "--add" not in sys.argv)
+    sys.exit(app.run(sys.argv))

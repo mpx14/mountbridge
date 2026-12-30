@@ -1,0 +1,43 @@
+.TH UMOUNT.MOUNTBRIDGE 8 "December 2026" "mountbridge" "System Administration"
+.SH NAME
+umount.mountbridge \- unmount your own MountBridge NFS and SMB shares
+.SH SYNOPSIS
+.B umount.mountbridge
+.I directory
+.RB [ \-nlfvr ]
+.RB [ \-N
+.IR namespace ]
+.RB [ \-t
+.IR type ]
+.SH DESCRIPTION
+.BR umount (8)
+runs this program for mounts registered with
+.BR uhelper=mountbridge ,
+so that a user can unmount a share made by
+.BR mountbridge (1)
+with plain
+.B umount
+or a file manager's eject button. It isn't meant to be run directly.
+.PP
+It has no privileges of its own. It accepts only directories under
+.I /mnt/mountbridge/<user>/
+and passes the request through
+.BR sudo (8)
+to the MountBridge root helper, which makes its own checks. The caller must be a
+member of the
+.B mountbridge
+group.
+.SH OPTIONS
+.TP
+.B \-l
+Detach now and clean up once the share is no longer busy.
+.TP
+.B \-f
+Force: for a server that has gone away. Unwritten changes are lost.
+.PP
+The other options are accepted because
+.BR umount (8)
+passes them, and are ignored.
+.SH SEE ALSO
+.BR mountbridge (1),
+.BR umount (8)

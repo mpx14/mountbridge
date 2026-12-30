@@ -15,7 +15,11 @@ HELPER = /usr/libexec/mountbridge/mountbridge-helper
 
 execute_after_dh_auto_install:
 	install -D -m 0755 data/mountbridge-helper $(PKG)$(HELPER)
-	install -d $(PKG)/etc/sudoers.d
+	install -d $(PKG)/etc/sudoers.d $(PKG)/usr/sbin
+	sed 's|@HELPER@|$(HELPER)|g' data/umount.mountbridge > $(PKG)/usr/sbin/umount.mountbridge
+	chmod 0755 $(PKG)/usr/sbin/umount.mountbridge
+	install -D -m 0644 data/mountbridge-servicemenu.desktop \
+		$(PKG)/usr/share/kio/servicemenus/mountbridge.desktop
 	sed 's|@HELPER@|$(HELPER)|g' data/mountbridge.sudoers > $(PKG)/etc/sudoers.d/mountbridge
 	install -D -m 0644 data/mountbridge.desktop $(PKG)/usr/share/applications/mountbridge.desktop
 	install -D -m 0644 data/icons/mountbridge.svg \

@@ -19,12 +19,14 @@
 | **Credentials** | Stored in the system keyring (gnome-keyring / KWallet via SecretService — never written to disk in plaintext) |
 | **Live mount detection** | Watches the kernel mount table (`/proc/self/mountinfo`) and updates instantly — unmanaged NFS/SMB/SSHFS mounts appear automatically with an **Import** button. Never stats a mountpoint, so a hung server can't freeze the UI |
 | **Network discovery** | SMB broadcast via Avahi mDNS · SMB share listing via `smbclient` · NFS export listing via `showmount` |
+| **Mount types on/off** | **Settings** turns NFS, SMB and SSHFS on or off. A type that is off is hidden, never scanned for and never auto-mounted; its saved mounts are kept |
 | **Auto-mount** | Per-mount toggle; runs when MountBridge starts, waiting for the network if needed |
 | **Dead-mount recovery** | After a network change, resume from suspend, or every 60 s, mounted shares are probed from a separate process (a hung server can't freeze MountBridge). A share whose server has gone shows a red dot with **Reconnect** and **Detach**; *Roaming* and auto-mount shares are detached and remounted automatically once the server is reachable again |
 | **Roaming mode** | Per-mount toggle for laptops (on by default for new mounts when MountBridge runs on one): NFS uses `softerr,timeo=50,retrans=2` so programs get an error instead of hanging, SMB checks the server every 10 s |
 | **XFCE native** | Uses xfwm4 server-side decorations (no GTK CSD) — title bar, min/max/close behave normally |
 | **System tray** | Ayatana AppIndicator3 with Open/Quit menu; falls back to `Gtk.StatusIcon`. Closing the window keeps MountBridge running in the tray |
 | **File manager integration** | **Open Folder** opens a mount in Thunar (or your default file manager); the bookmark toggle adds it to the file manager's side pane |
+| **KDE Plasma** | Uses what Plasma already provides — see [KDE Plasma](#kde-plasma) |
 | **Notifications** | libnotify desktop notification on mount/unmount success or failure |
 | **Keyboard shortcuts** | Ctrl+N — add a mount · Ctrl+Q — quit |
 | **Least privilege** | NFS/SMB go through a small validating root helper; SSHFS never uses root |
@@ -51,6 +53,25 @@ The two work together rather than compete: **Open Folder** opens a mount in
 Thunar, and the bookmark toggle on each mount adds it to Thunar's side pane.
 That matters for NFS/SMB, whose real mountpoints live under
 `/mnt/mountbridge/` and don't appear there on their own.
+
+---
+
+## KDE Plasma
+
+MountBridge detects Plasma and leaves to it what it already does:
+
+| Job | Handled by |
+|---|---|
+| Showing mounts in the file manager | Dolphin lists mounted shares by itself, under **Remote** (older versions put SSHFS under **Devices**), so the sidebar toggle is hidden |
+| Unmounting from the file manager | Dolphin's own unmount/eject on that entry; NFS and SMB shares are passed to the MountBridge helper (this works for a plain `umount` on any desktop) |
+| Finding shares | Browse **Network** in Dolphin, right-click a share and choose **Add to MountBridge…** The built-in Discover page still works |
+| Passwords | KWallet should be picked up through the `keyring` library, but this is **not verified yet** |
+| Window title bars | KWin, including for the Add/Edit dialog |
+
+The menu entry runs `mountbridge --add ADDRESS`, which also works from a terminal or
+script with `smb://`, `sftp://` and `nfs://` addresses.
+
+Passwords saved in gnome-keyring aren't copied to KWallet.
 
 ---
 
@@ -180,6 +201,9 @@ The helper is the security boundary. It:
 - reads SMB credentials from stdin and never from the command line;
 - unmounts only nfs/cifs mounts in the caller's own directory (`--force`,
   i.e. `umount -f -l`, detaches one whose server has gone);
+- registers each mount with `uhelper=mountbridge`, so your own `umount` (or a file
+  manager's eject button) reaches the helper through `/usr/sbin/umount.mountbridge`,
+  a small script with no privileges of its own;
 - removes a mountpoint directory once it's unmounted, and `tidy` (run at
   startup) removes empty, unused ones left by older versions.
 
@@ -240,9 +264,11 @@ mountbridge/
 │   ├── cli.py             # Entry point: --version/--help without GTK
 │   ├── constants.py       # APP_ID, paths, GTK CSS
 │   ├── models.py          # MountConfig, LiveMount, enums
+│   ├── settings.py        # Mount types on/off (settings.json)
 │   ├── store.py           # ConfigStore (JSON) + CredentialStore (keyring)
 │   ├── ops.py             # MountOps + LiveMountScanner
 │   ├── parsing.py         # Pure parsers/validators (mountinfo, discovery output)
+│   ├── desktop.py         # Which desktop is running (KDE or not)
 │   ├── discovery.py       # Avahi/smbclient/showmount discovery
 │   ├── widgets.py         # GTK widget classes
 │   └── window.py          # MainWindow + MountBridgeApp
@@ -251,6 +277,8 @@ mountbridge/
 │   ├── mountbridge-helper # Root helper for NFS/SMB
 │   ├── mountbridge.desktop
 │   ├── mountbridge.sudoers
+│   ├── mountbridge-servicemenu.desktop  # Dolphin: "Add to MountBridge…"
+│   ├── umount.mountbridge # Lets users `umount` their own NFS/SMB shares
 │   └── icons/mountbridge.svg
 ├── tests/                 # pytest suite (no display needed)
 ├── install.sh
@@ -277,7 +305,9 @@ pipx uninstall mountbridge
 rm -f ~/.local/share/applications/mountbridge.desktop
 rm -f ~/.local/share/icons/hicolor/scalable/apps/mountbridge.svg
 rm -f ~/.config/autostart/mountbridge.desktop
-sudo rm -f /etc/sudoers.d/mountbridge /usr/local/libexec/mountbridge-helper
+rm -f ~/.local/share/kio/servicemenus/mountbridge.desktop
+sudo rm -f /etc/sudoers.d/mountbridge /usr/local/libexec/mountbridge-helper \
+           /usr/sbin/umount.mountbridge
 ```
 
 Your mount definitions stay in `~/.config/mountbridge/` either way; delete that

@@ -99,6 +99,7 @@ CSS = """
 /* -- Buttons ---------------------------------------------- */
 .mb-btn { border-radius: 6px; padding: 4px 12px; font-size: 12px; font-weight: 600; }
 .mb-btn-mount {
+    background-image: none;  /* Breeze and Adwaita draw buttons as an image over the colour */
     background-color: alpha(@theme_selected_bg_color, 0.9);
     color: @theme_selected_fg_color; border: none;
 }
