@@ -45,8 +45,30 @@ class MountConfig:
 
     @classmethod
     def from_dict(cls, d: dict):
-        valid = {f.name for f in dataclasses.fields(cls)}
-        return cls(**{k: v for k, v in d.items() if k in valid})
+        """Build from JSON. Unknown keys are ignored and null means the default; anything
+        the application couldn't work with later raises ValueError here."""
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+        kw = {}
+        for f in dataclasses.fields(cls):
+            v = d.get(f.name)
+            if v is None:
+                if f.default is dataclasses.MISSING:
+                    raise ValueError(f"{f.name} is missing")
+                continue
+            if f.name == "port":
+                try:
+                    v = int(v)
+                except (TypeError, ValueError):
+                    raise ValueError(f"port is not a number: {v!r}") from None
+            elif f.name in ("auto_mount", "roaming"):
+                v = bool(v)
+            elif not isinstance(v, str):
+                raise ValueError(f"{f.name} is not text: {v!r}")
+            elif not v and f.name in ("id", "name", "mount_type", "host", "local_path"):
+                raise ValueError(f"{f.name} is empty")
+            kw[f.name] = v
+        return cls(**kw)
 
 
 class LiveMount:

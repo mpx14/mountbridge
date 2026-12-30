@@ -4,6 +4,7 @@ import configparser
 import importlib
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -196,15 +197,42 @@ class ConfigStore:
         if not CONFIG_FILE.exists():
             return
         try:
-            raw = json.loads(CONFIG_FILE.read_text())
-            self.mounts = [MountConfig.from_dict(m) for m in raw.get("mounts", [])]
-        except Exception as e:
+            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            entries = raw.get("mounts", []) if isinstance(raw, dict) else None
+            if not isinstance(entries, list):
+                raise ValueError("no list of mounts in it")
+        except (OSError, ValueError) as e:
             # Keep the unreadable file rather than overwriting it on the next save.
-            backup = CONFIG_FILE.with_name(f"mounts.json.bad-{time.strftime('%Y%m%d-%H%M%S')}")
-            CONFIG_FILE.rename(backup)
-            self.mounts = []
-            self.load_warning = f"Config could not be read ({e}); moved to {backup}"
-            print(f"[config] {self.load_warning}", file=sys.stderr)
+            self._warn(f"Your mounts could not be read ({e}).", CONFIG_FILE.rename)
+            return
+        skipped = []
+        for n, entry in enumerate(entries, 1):
+            try:
+                self.mounts.append(MountConfig.from_dict(entry))
+            except ValueError as e:
+                name = entry.get("name") if isinstance(entry, dict) else None
+                skipped.append(f"{name or f'entry {n}'}: {e}")
+        if skipped:
+            self._warn(f"{len(skipped)} of {len(entries)} saved mounts could not be read and "
+                       f"were skipped ({'; '.join(skipped)}).",
+                       lambda to: shutil.copy2(CONFIG_FILE, to), copy=True)
+
+    def _warn(self, msg: str, keep, copy: bool = False):
+        """Set load_warning, keeping the original file with keep(destination)."""
+        backup = CONFIG_FILE.with_name(f"mounts.json.bad-{time.strftime('%Y%m%d-%H%M%S')}")
+        try:
+            data = CONFIG_FILE.read_bytes()
+            same = [p for p in CONFIG_DIR.glob("mounts.json.bad-*") if p.read_bytes() == data]
+            if same and copy:  # already kept at an earlier start
+                backup = same[0]
+            else:
+                keep(backup)
+            msg += f" The original file is kept as {backup}."
+        except OSError as e:
+            msg += (f" It couldn't be backed up ({e.strerror or e}), so copy {CONFIG_FILE} "
+                    "somewhere safe before changing any mount.")
+        self.load_warning = msg
+        print(f"[config] {msg}", file=sys.stderr)
 
     def save(self):
         """Atomic write: temp file in the same directory, fsync, rename."""
@@ -223,17 +251,22 @@ class ConfigStore:
     def get(self, mid: str) -> Optional[MountConfig]:
         return next((m for m in self.mounts if m.id == mid), None)
 
+    def _commit(self, mounts: List[MountConfig]):
+        """Replace the list and save it. If saving fails, keep the old list and raise
+        OSError, so what's in memory always matches the file."""
+        old, self.mounts = self.mounts, mounts
+        try:
+            self.save()
+        except BaseException:
+            self.mounts = old
+            raise
+
     def add(self, m: MountConfig):
-        self.mounts.append(m)
-        self.save()
+        self._commit(self.mounts + [m])
 
     def update(self, m: MountConfig):
-        for i, x in enumerate(self.mounts):
-            if x.id == m.id:
-                self.mounts[i] = m
-                break
-        self.save()
+        """Replace the mount with m's id. Pass a new object, not the stored one modified."""
+        self._commit([m if x.id == m.id else x for x in self.mounts])
 
     def delete(self, mid: str):
-        self.mounts = [m for m in self.mounts if m.id != mid]
-        self.save()
+        self._commit([m for m in self.mounts if m.id != mid])

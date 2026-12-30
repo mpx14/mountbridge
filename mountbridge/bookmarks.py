@@ -30,17 +30,23 @@ def _uri(path: str) -> str:
 def _path_of(line: str) -> Optional[str]:
     """Local path a bookmark line points at, or None for remote/blank lines."""
     uri = line.split(" ", 1)[0].strip()
-    p = urlparse(uri)
+    try:
+        p = urlparse(uri)
+    except ValueError:  # e.g. "sftp://[::1/x": not ours
+        return None
     if p.scheme != "file":
         return None
-    return os.path.normpath(unquote(p.path))
+    return os.path.normpath(unquote(p.path, errors="surrogateescape"))
 
 
 def _read(f: Path) -> List[str]:
+    """Split on newlines only (not splitlines(), which also splits on U+2028, form feeds…)
+    and keep undecodable bytes, so other programs' lines survive a rewrite unchanged."""
     try:
-        return f.read_text(encoding="utf-8").splitlines()
+        lines = f.read_bytes().decode("utf-8", "surrogateescape").split("\n")
     except FileNotFoundError:
         return []
+    return lines[:-1] if lines[-1] == "" else lines
 
 
 def _write(f: Path, lines: List[str]) -> None:
@@ -50,8 +56,8 @@ def _write(f: Path, lines: List[str]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".bookmarks.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("".join(line + "\n" for line in lines))
+        with os.fdopen(fd, "wb") as fh:
+            fh.write("".join(line + "\n" for line in lines).encode("utf-8", "surrogateescape"))
         try:
             os.chmod(tmp, os.stat(target).st_mode & 0o777)
         except FileNotFoundError:

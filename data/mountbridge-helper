@@ -282,7 +282,10 @@ def caller():
         raise Refused("must be run via sudo by a regular user") from None
     if uid == 0:
         raise Refused("refusing to run for root")
-    name = pwd.getpwuid(uid).pw_name
+    try:
+        name = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        raise Refused(f"uid {uid} has no user account") from None
     if not USER_RE.match(name):
         raise Refused(f"unsupported username: {name!r}")
     return uid, gid, name
@@ -299,7 +302,7 @@ def user_dir(user):
 
 def run(cmd, stdin=None):
     r = subprocess.run(cmd, env=SAFE_ENV, input=stdin, capture_output=True,
-                       text=True, timeout=RUN_TIMEOUT)
+                       text=True, errors="backslashreplace", timeout=RUN_TIMEOUT)
     sys.stdout.write(r.stdout)
     sys.stderr.write(r.stderr)
     return r.returncode
@@ -386,6 +389,9 @@ def main(argv):
     except subprocess.TimeoutExpired:
         print("mountbridge-helper: timed out", file=sys.stderr)
         return 124
+    except (OSError, UnicodeError) as e:  # shown to the user: a reason, not a traceback
+        print(f"mountbridge-helper: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

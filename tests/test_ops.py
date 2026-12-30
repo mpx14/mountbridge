@@ -1,3 +1,6 @@
+
+import pwd
+
 from mountbridge import ops
 from mountbridge.models import MountConfig
 from mountbridge.parsing import parse_mountinfo
@@ -104,7 +107,7 @@ def _group(monkeypatch, members, session_gids, exists=True):
     monkeypatch.setattr(ops.grp, "getgrnam", getgrnam)
     monkeypatch.setattr(ops.os, "getgroups", lambda: session_gids)
     monkeypatch.setattr(ops.os, "getgid", lambda: 1000)
-    monkeypatch.setattr(ops.pwd, "getpwuid",
+    monkeypatch.setattr(pwd, "getpwuid",
                         lambda uid: type("P", (), {"pw_name": "alice"})())
 
 

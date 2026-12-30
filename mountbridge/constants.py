@@ -24,7 +24,17 @@ HELPER_PATHS    = ("/usr/libexec/mountbridge/mountbridge-helper",
                    "/usr/local/libexec/mountbridge-helper")
 HELPER          = next((p for p in HELPER_PATHS if os.path.exists(p)), HELPER_PATHS[0])
 HELPER_GROUP    = "mountbridge"
-SYS_MOUNT_BASE  = Path("/mnt/mountbridge") / pwd.getpwuid(os.getuid()).pw_name
+
+
+def current_user() -> str:
+    """Login name, or the uid as text if it has no account entry (some containers)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return str(os.getuid())
+
+
+SYS_MOUNT_BASE  = Path("/mnt/mountbridge") / current_user()
 
 CSS = """
 /* -- Base ------------------------------------------------- */
