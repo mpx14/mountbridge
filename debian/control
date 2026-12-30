@@ -38,11 +38,11 @@ Recommends:
  smbclient,
  xdg-utils,
 Description: network mount manager for NFS, SMB/CIFS and SSHFS
- MountBridge is a GTK3 desktop application, designed for Xfce and working with
- KDE Plasma, for managing network mounts. It mounts NFS exports, SMB/CIFS shares and SSHFS
- connections, keeps passwords in the system keyring, shows mounts made
- outside the application, and can discover SMB and NFS servers on the
- local network.
+ MountBridge is a GTK3 desktop application, designed for Xfce and working
+ with KDE Plasma, for managing network mounts. It mounts NFS exports,
+ SMB/CIFS shares and SSHFS connections, keeps passwords in the system
+ keyring, shows mounts made outside the application, and can discover SMB
+ and NFS servers on the local network.
  .
  NFS and SMB mounts go through a small validating root helper that members
  of the "mountbridge" group may run via sudo. The installing user is offered
