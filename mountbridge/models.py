@@ -34,6 +34,12 @@ class MountConfig:
     created_at:  str           = ""
     roaming:     bool          = False   # fail fast; reconnect after network changes
 
+    def wants_password(self) -> bool:
+        """Could this mount log in with a saved password? Guest SMB, NFS and SSH keys don't."""
+        if self.mount_type == MountType.SMB:
+            return bool(self.username)
+        return self.mount_type == MountType.SSHFS and not self.ssh_key
+
     def to_dict(self):
         return dataclasses.asdict(self)
 

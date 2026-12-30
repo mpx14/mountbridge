@@ -17,7 +17,7 @@ from typing import Iterable, List, Optional, Set, Tuple
 from .constants import HELPER, HELPER_GROUP, MOUNTS_DIR, SYS_MOUNT_BASE
 from .models import LiveMount, MountConfig, MountType
 from .parsing import MountEntry, read_mounts, slugify
-from .store import CredentialError, CredentialStore
+from .store import CredentialError, CredentialStore, NoSecureKeyring
 
 Result = Tuple[bool, str]
 
@@ -307,7 +307,11 @@ class MountOps:
                               unresolvable=m.mount_type == MountType.SSHFS)
 
     def _sshfs(self, m: MountConfig) -> Result:
-        pw = None if m.ssh_key else self.creds.get(m.id)
+        no_keyring = None
+        try:
+            pw = self.creds.get(m.id) if m.wants_password() else None
+        except NoSecureKeyring as e:
+            pw, no_keyring = None, e  # ssh-agent or a default key may still work
         user = m.username or os.environ.get("USER", "")
         remote = f"{user}@{m.host}:{m.remote_path}" if user else f"{m.host}:{m.remote_path}"
         local = _norm(m.local_path)
@@ -330,13 +334,16 @@ class MountOps:
             if opt.strip():
                 cmd += ["-o", opt.strip()]
         cmd += ["--", remote, local]
-        return self._run(cmd, 30, "sshfs not found — install: apt install sshfs",
-                         stdin=(pw + "\n") if pw and not m.ssh_key else None)
+        ok, msg = self._run(cmd, 30, "sshfs not found — install: apt install sshfs",
+                            stdin=(pw + "\n") if pw else None)
+        if not ok and no_keyring:
+            msg += f"\n\nA saved password couldn't be used: {no_keyring}"
+        return ok, msg
 
     def _smb(self, m: MountConfig) -> Result:
-        pw = self.creds.get(m.id) or ""
         creds = ""
-        if m.username:
+        if m.wants_password():
+            pw = self.creds.get(m.id) or ""
             creds = f"username={m.username}\npassword={pw}\n"
             if m.domain:
                 creds += f"domain={m.domain}\n"

@@ -7,6 +7,12 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _own_data_home(monkeypatch, tmp_path_factory):
+    """Never touch the real ~/.local/share/python_keyring while testing."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path_factory.mktemp("data")))
+
+
 @pytest.fixture(scope="session")
 def helper():
     """Import data/mountbridge-helper (no .py extension) as a module."""

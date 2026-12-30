@@ -33,7 +33,16 @@ from .models import LiveMount, MountConfig, MountType
 from .ops import LiveMountScanner, MountOps, is_dead_error, mounted_paths
 from .parsing import parse_share_uri, read_mounts, same_share, valid_host
 from .settings import ALL_TYPES, Settings
-from .store import ConfigStore, CredentialError, CredentialStore
+from .store import (
+    ConfigStore,
+    CredentialError,
+    CredentialStore,
+    NoSecureKeyring,
+    keyring_help,
+    legacy_file,
+    migrate_legacy,
+    read_legacy,
+)
 from .widgets import (
     TYPE_LABELS,
     DiscoveryPanel,
@@ -102,6 +111,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._watch_mounts()
         self._watch_network()
         self._startup_cleanup()                      # runs _auto_mount when done
+        self._check_keyring()
         if cfg.load_warning:
             GLib.idle_add(self._error_dialog, "Configuration reset", cfg.load_warning)
 
@@ -706,6 +716,70 @@ class MainWindow(Gtk.ApplicationWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    # ── Keyring ──────────────────────────────────────────────────────────────
+
+    KEYRING_RETRIES, KEYRING_RETRY_SECS = 3, 10
+
+    def _check_keyring(self, attempt: int = 0):
+        """Warn if saved passwords can't be used, and move any that an older version
+        left in plaintext into the keyring. Off the main thread: it may ask to be unlocked."""
+        needed = any(m.wants_password() and self.settings.is_enabled(m.mount_type)
+                     for m in self.cfg.mounts)
+
+        def work():
+            try:
+                legacy = len(read_legacy())
+                if not needed and not legacy:
+                    return
+                self.creds.check()
+                moved = migrate_legacy(self.creds) if legacy else 0
+            except NoSecureKeyring:
+                GLib.idle_add(missing, legacy)
+            except Exception as e:  # locked or dismissed: the file is untouched; next start retries
+                print(f"[keyring] {e}", file=sys.stderr)
+            else:
+                if moved:
+                    GLib.idle_add(migrated, moved)
+
+        def missing(legacy):
+            if attempt < self.KEYRING_RETRIES:  # at login the keyring can start after us
+                GLib.timeout_add_seconds(self.KEYRING_RETRY_SECS,
+                                         lambda: self._check_keyring(attempt + 1) or False)
+                return False
+            body = ("MountBridge only keeps passwords in a secure keyring, and none is running. "
+                    "Mounts that need a saved password won't work until one is.")
+            if legacy:
+                body += (f" {legacy} password(s) saved by an older version are still in plain text "
+                         f"in {legacy_file()}. They'll be moved once a keyring is running.")
+            self._tell("No secure keyring", body, keyring_help(), error=True)
+            return False
+
+        def migrated(n):
+            self._tell("Passwords moved to the keyring",
+                       f"{n} password(s) that an older version saved in plain text are now in the "
+                       f"keyring and were removed from {legacy_file()}.",
+                       "If that file was ever backed up or synced, change those passwords.")
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tell(self, title: str, body: str, more: str, error: bool = False):
+        """A dialog, or a notification while hidden in the tray (don't pop up at login)."""
+        if self.get_visible():
+            (self._error_dialog if error else self._info_dialog)(title, f"{body}\n\n{more}")
+        else:
+            notify(title, f"{body}\n\n{more}", not error)
+
+    def _forget_password(self, m: MountConfig):
+        try:
+            self.creds.delete(m.id)
+        except CredentialError as e:
+            if m.wants_password():
+                self._error_dialog("Password may still be saved",
+                                   f"{e}\n\nThe saved password for \"{m.name}\" couldn't be "
+                                   "deleted. Once the keyring is running, remove the entry "
+                                   f"\"mountbridge\" / \"{m.id}\" with Seahorse or KWalletManager.")
+
     # ── Health: dead mounts after Wi-Fi hops and suspend/resume ──────────────
 
     def _watch_network(self):
@@ -862,9 +936,10 @@ class MainWindow(Gtk.ApplicationWindow):
             self.creds.store(m.id, password)
         except CredentialError as e:
             self._error_dialog("Password not saved",
-                               f"{e}\n\n\"{m.name}\" was saved without its password, so mounting it "
-                               "will fail until a keyring (e.g. gnome-keyring) is running. "
-                               "Then edit the mount and enter the password again.")
+                               f"{e}\n\n\"{m.name}\" was saved without its password. Once the "
+                               "keyring works, edit the mount and enter the password again."
+                               + (f"\n\n{keyring_help()}" if isinstance(e, NoSecureKeyring)
+                                  else ""))
 
     def _save_new(self, v: dict, fallback_path: str = ""):
         m = self._make_config(v, fallback_path)
@@ -978,7 +1053,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 pass
         self._populate()
         if v["clear_password"]:
-            self.creds.delete(mount.id)
+            self._forget_password(mount)
         elif v["password"]:
             self._store_password(mount, v["password"])
 
@@ -995,8 +1070,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._error_dialog("Not removed",
                                    f'"{mount.name}" could not be unmounted, so it was kept.')
                 return
-            self.creds.delete(mount.id)
             self.cfg.delete(mount.id)
+            self._forget_password(mount)
             self._drop_bookmark(mount.local_path)
             self.ops.remove_link(mount.local_path)
             self._pending.discard(mount.id)

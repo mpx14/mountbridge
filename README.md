@@ -217,14 +217,24 @@ Mounts created before 1.3 keep their existing `~/.mounts/<name>` paths.
 
 ---
 
-## Keyring setup (XFCE)
+## Keyring setup
 
-MountBridge uses the SecretService API. On a fresh XFCE install:
+MountBridge stores passwords only in a **Secret Service** keyring (gnome-keyring,
+KeePassXC, KWallet) or in KWallet directly. If none is running it doesn't save the
+password, and tells you how to fix it. It never uses `python-keyring`'s other
+backends, some of which write passwords to a file.
 
-1. `sudo apt install gnome-keyring`
-2. **Session and Startup → Application Autostart** → Add:
-   - Command: `/usr/bin/gnome-keyring-daemon --start`
+On Xfce:
+
+1. `sudo apt install gnome-keyring libpam-gnome-keyring`
+2. **Settings → Session and Startup → Advanced** → tick **Launch GNOME services on startup**
 3. Log out and back in
+
+Up to 1.5.0, if no keyring was running and the `python3-keyrings.alt` package was
+installed, passwords could end up unencrypted in
+`~/.local/share/python_keyring/keyring_pass.cfg`. MountBridge moves its own entries
+from there into the keyring at startup and tells you. If that file was ever backed
+up or synced, change those passwords.
 
 ---
 

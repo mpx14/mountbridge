@@ -21,6 +21,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   desktop. Mounts are registered with `uhelper=mountbridge`, which leads back to
   the root helper and its checks. Shares mounted before upgrading need remounting.
 
+### Security
+- **Passwords are never saved in plain text.** With no keyring running and
+  `python3-keyrings.alt` installed, `python-keyring` silently wrote them, base64
+  encoded, to `~/.local/share/python_keyring/keyring_pass.cfg`. Only Secret Service
+  and KWallet are accepted now. Without one, MountBridge says so at startup (if a
+  mount needs a password) and when saving, with steps to fix it.
+- Passwords already in that file are moved into the keyring at startup and removed
+  from it; other applications' entries are left alone.
+
 ### Changed
 - Notifications carry the application's desktop entry, and windows its icon.
 - Package: KWallet satisfies the keyring recommendation, so installing on Plasma
@@ -33,6 +42,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Breeze and Adwaita themes.
 - An SMB share already configured with different capitalisation (`LANDrive` and
   `LANdrive`) was offered again as a new mount.
+- A saved password that couldn't be deleted along with its mount is now reported.
+- SSHFS mounts without a key file still try ssh-agent when no keyring is running, and
+  guest SMB mounts no longer need a keyring.
 
 ---
 

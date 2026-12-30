@@ -170,3 +170,26 @@ def test_grant_without_pkexec(monkeypatch):
     calls = _pkexec(monkeypatch, 0, installed=False)
     ok, msg = ops.grant_helper_access("alice")
     assert not ok and not calls and "sudo adduser alice mountbridge" in msg
+
+
+class NoKeyring:
+    def get(self, _):
+        from mountbridge.store import NoSecureKeyring
+        raise NoSecureKeyring()
+
+
+def test_guest_smb_needs_no_keyring(monkeypatch, tmp_path):
+    o = ops.MountOps(NoKeyring())
+    calls = []
+    monkeypatch.setattr(o, "_helper", lambda a, stdin="": (calls.append(stdin), (True, "OK"))[1])
+    ok, _ = o.mount(cfg(mount_type="smb", username=None, local_path=str(tmp_path / "l")))
+    assert ok and calls == [""]
+
+
+def test_sshfs_tries_agent_without_keyring(monkeypatch, tmp_path):
+    o = ops.MountOps(NoKeyring())
+    calls = []
+    monkeypatch.setattr(o, "_run", lambda cmd, *a, **k: (calls.append(cmd), (False, "denied"))[1])
+    ok, msg = o.mount(cfg(mount_type="sshfs", local_path=str(tmp_path / "l")))
+    assert not ok and "denied" in msg and "No secure keyring" in msg
+    assert "BatchMode=yes" in calls[0] and "password_stdin" not in calls[0]
