@@ -8,13 +8,12 @@ server can't block the caller.
 import functools
 import grp
 import os
-import pwd
 import socket
 import subprocess
 from pathlib import Path
 from typing import Iterable, List, Optional, Set, Tuple
 
-from .constants import HELPER, HELPER_GROUP, MOUNTS_DIR, SYS_MOUNT_BASE
+from .constants import HELPER, HELPER_GROUP, MOUNTS_DIR, SYS_MOUNT_BASE, current_user
 from .models import LiveMount, MountConfig, MountType
 from .parsing import MountEntry, read_mounts, slugify
 from .store import CredentialError, CredentialStore, NoSecureKeyring
@@ -175,10 +174,6 @@ def service_port(m: MountConfig) -> int:
 ACCESS_OK, ACCESS_RELOGIN, ACCESS_NOT_MEMBER = "ok", "relogin", "not-member"
 PKEXEC = "/usr/bin/pkexec"
 ADDUSER = "/usr/sbin/adduser"
-
-
-def current_user() -> str:
-    return pwd.getpwuid(os.getuid()).pw_name
 
 
 def helper_access_state() -> str:
@@ -494,7 +489,8 @@ class MountOps:
     def _run(self, cmd, timeout, not_found_msg=None, stdin: Optional[str] = None) -> Result:
         try:
             r = subprocess.run(cmd, input=stdin if stdin is not None else "",
-                               capture_output=True, text=True, timeout=timeout)
+                               capture_output=True, text=True, timeout=timeout,
+                               errors="backslashreplace")  # output needn't be UTF-8
             if r.returncode == 0:
                 return True, "OK"
             return False, (r.stderr.strip() or r.stdout.strip() or "Command failed")

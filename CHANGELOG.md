@@ -40,6 +40,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `--hidden` left MountBridge running with no window and no tray icon.
 - **Mount** and **Import** button labels were unreadable (white on white) with the
   Breeze and Adwaita themes.
+- **MountBridge could start without a window** and stay running, invisible, if the file
+  manager's bookmarks held a malformed or non-UTF-8 line, or a saved mount had an empty
+  field. Both are handled now; any other start-up failure shows an error and exits.
+- One unreadable entry in `mounts.json` no longer discards all the others. It is
+  skipped with a warning, and a copy of the file is kept.
+- If saving fails (disk full, read-only home), you're told and nothing changes. The
+  list on screen could previously differ from the file.
+- Output that isn't UTF-8 no longer makes a successful mount look failed.
+- **Discover** could keep spinning forever after an unexpected error.
+- The root helper reports system errors as a message, not a Python traceback.
+- One mount that can't be checked no longer makes others look healthy.
+- Other programs' bookmark lines are kept exactly, whatever characters they contain.
 - An SMB share already configured with different capitalisation (`LANDrive` and
   `LANdrive`) was offered again as a new mount.
 - A saved password that couldn't be deleted along with its mount is now reported.

@@ -1,9 +1,11 @@
 """Main application window and Gtk.Application entry point."""
+import dataclasses
 import importlib
 import os
 import subprocess
 import sys
 import threading
+import traceback
 import uuid
 from datetime import datetime
 from typing import Callable, Dict, Optional, Set
@@ -113,7 +115,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._startup_cleanup()                      # runs _auto_mount when done
         self._check_keyring()
         if cfg.load_warning:
-            GLib.idle_add(self._error_dialog, "Configuration reset", cfg.load_warning)
+            GLib.idle_add(self._error_dialog, "Problem with your saved mounts", cfg.load_warning)
 
     # ── CSS ──────────────────────────────────────────────────────────────────
 
@@ -827,18 +829,23 @@ class MainWindow(Gtk.ApplicationWindow):
         self._health_running = True
 
         def work():
+            checked: Set[str] = set()  # only those we got an answer for
             dead: Set[str] = set()
             reachable: Set[str] = set()
-            try:
-                for m in live:
+            for m in live:
+                try:
                     if not self.ops.probe(m):
                         dead.add(m.id)
-                for m in waiting:
+                    checked.add(m.id)
+                except Exception as e:
+                    print(f"[health] {m.name}: {e}", file=sys.stderr)
+            for m in waiting:
+                try:
                     if self.ops.server_reachable(m):
                         reachable.add(m.id)
-            except Exception as e:
-                print(f"[health] check failed: {e}", file=sys.stderr)
-            GLib.idle_add(self._health_done, {m.id for m in live}, dead, reachable)
+                except Exception as e:
+                    print(f"[health] {m.name}: {e}", file=sys.stderr)
+            GLib.idle_add(self._health_done, checked, dead, reachable)
 
         threading.Thread(target=work, daemon=True).start()
         return False
@@ -941,9 +948,21 @@ class MainWindow(Gtk.ApplicationWindow):
                                + (f"\n\n{keyring_help()}" if isinstance(e, NoSecureKeyring)
                                   else ""))
 
+    def _saved(self, change: Callable, arg) -> bool:
+        """Run a ConfigStore change; on failure say so. Nothing has changed then."""
+        try:
+            change(arg)
+            return True
+        except OSError as e:
+            self._error_dialog("Couldn't save your mounts",
+                               f"{e.strerror or e}\n\nNothing was changed. Check that there is free "
+                               "space and that ~/.config/mountbridge is writable, then try again.")
+            return False
+
     def _save_new(self, v: dict, fallback_path: str = ""):
         m = self._make_config(v, fallback_path)
-        self.cfg.add(m)
+        if not self._saved(self.cfg.add, m):
+            return
         self._populate()
         if v["password"]:
             self._store_password(m, v["password"])
@@ -1038,11 +1057,12 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         old_path, old_name = mount.local_path, mount.name
         had_bookmark = self._is_bookmarked(mount)
-        for k in ("name", "mount_type", "host", "remote_path", "username", "domain",
-                  "port", "ssh_key", "options", "auto_mount", "roaming"):
-            setattr(mount, k, v[k])
-        mount.local_path = v["local_path"] or mount.local_path
-        self.cfg.update(mount)
+        mount = dataclasses.replace(
+            mount, local_path=v["local_path"] or mount.local_path,
+            **{k: v[k] for k in ("name", "mount_type", "host", "remote_path", "username", "domain",
+                                 "port", "ssh_key", "options", "auto_mount", "roaming")})
+        if not self._saved(self.cfg.update, mount):
+            return
         if os.path.expanduser(old_path) != os.path.expanduser(mount.local_path):
             self.ops.remove_link(old_path)  # shortcut to the old mountpoint
         if had_bookmark and (mount.local_path, mount.name) != (old_path, old_name):
@@ -1070,7 +1090,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._error_dialog("Not removed",
                                    f'"{mount.name}" could not be unmounted, so it was kept.')
                 return
-            self.cfg.delete(mount.id)
+            if not self._saved(self.cfg.delete, mount.id):
+                return
             self._forget_password(mount)
             self._drop_bookmark(mount.local_path)
             self.ops.remove_link(mount.local_path)
@@ -1100,9 +1121,6 @@ class MountBridgeApp(Gtk.Application):
         Gtk.Application.do_startup(self)
         Notify.init(APP_NAME)
         Gtk.Window.set_default_icon_name("mountbridge")
-        self.cfg = ConfigStore()
-        self.creds = CredentialStore()
-        self.ops = MountOps(self.creds)
         for name, accel, cb in (("add-mount", "<Primary>n", lambda *_: self._add_mount()),
                                 ("quit", "<Primary>q", lambda *_: self.quit())):
             act = Gio.SimpleAction.new(name, None)
@@ -1113,9 +1131,31 @@ class MountBridgeApp(Gtk.Application):
     def do_command_line(self, cl):
         args = cl.get_arguments()[1:]
         self.activate()
+        if self.win is None:
+            return 1  # start-up failed; already reported
         if "--add" in args[:-1]:
             GLib.idle_add(self.win.add_from_uri, args[args.index("--add") + 1])
         return 0
+
+    def _open_window(self) -> bool:
+        """Build the main window. If that fails, say why and quit: an instance without a
+        window would swallow every later launch."""
+        try:
+            self.cfg = ConfigStore()
+            self.creds = CredentialStore()
+            self.ops = MountOps(self.creds)
+            self.win = MainWindow(self, self.cfg, self.creds, self.ops)
+            return True
+        except Exception as e:
+            traceback.print_exc()
+            dlg = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR,
+                                    buttons=Gtk.ButtonsType.CLOSE,
+                                    text=f"{APP_NAME} couldn't start")
+            dlg.format_secondary_text(f"{type(e).__name__}: {e}")
+            dlg.run()
+            dlg.destroy()
+            self.quit()
+            return False
 
     def _add_mount(self):
         self.win.present()
@@ -1124,7 +1164,8 @@ class MountBridgeApp(Gtk.Application):
     def do_activate(self):
         first = self.win is None
         if first:
-            self.win = MainWindow(self, self.cfg, self.creds, self.ops)
+            if not self._open_window():
+                return
             if self._tray():
                 self.hold()  # keep running in the tray when the window is closed
                 self.win.connect("delete-event", lambda w, _e: w.hide_on_delete())
