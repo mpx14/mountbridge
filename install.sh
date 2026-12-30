@@ -149,7 +149,7 @@ header "7. Keyring"
 if pgrep -x gnome-keyring-daemon &>/dev/null || pgrep -x kwalletd5 &>/dev/null || pgrep -x kwalletd6 &>/dev/null; then
     ok "Keyring daemon running"
 else
-    warn "No keyring daemon detected. On XFCE: sudo apt install gnome-keyring. On KDE, enable KWallet in System Settings."
+    warn "No keyring daemon detected. On XFCE: sudo apt install gnome-keyring libpam-gnome-keyring. On KDE, enable KWallet in System Settings."
 fi
 
 # Done
