@@ -1,3 +1,15 @@
+mountbridge (1.6.0) unstable; urgency=medium
+
+  * New upstream release. Changes are in CHANGELOG.md; notably, passwords are
+    only ever stored in Secret Service or KWallet, users can unmount their own
+    NFS/SMB shares with plain umount or a file manager, KDE Plasma's Dolphin is
+    supported, and NFS, SMB and SSHFS can be turned on or off individually.
+  * Shares that were mounted before this upgrade need to be remounted before
+    plain umount works on them.
+  * New: /usr/sbin/umount.mountbridge, an unprivileged umount(8) helper.
+
+ -- Lubo Panchev <lubo@mutefx.net>  Wed, 30 Dec 2026 12:00:00 +0000
+
 mountbridge (1.5.0) unstable; urgency=medium
 
   * New upstream release. Changes are in CHANGELOG.md; notably, dead mounts

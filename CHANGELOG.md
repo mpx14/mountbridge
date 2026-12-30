@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [1.6.0] — 2026-12-30
+
 ### Added
 - **KDE Plasma integration.** Dolphin's context menu gains **Add to MountBridge…**
   for `smb://`, `sftp://` and `nfs://` folders. The file manager sidebar toggle is
@@ -261,7 +265,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Ctrl+N keyboard shortcut to add a mount
 - `install.sh` with interactive sudoers and FUSE configuration
 
-[Unreleased]: https://github.com/mpx14/mountbridge/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/mpx14/mountbridge/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/mpx14/mountbridge/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/mpx14/mountbridge/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/mpx14/mountbridge/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/mpx14/mountbridge/compare/v1.2.0...v1.3.0
